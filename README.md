@@ -212,6 +212,8 @@ git push origin refs/tags/v0.1.0
 
 If asset verification leaves an incomplete draft, inspect and remove that unpublished draft before rerunning the failed job. Published releases remain immutable in this workflow.
 
+If GitHub did not create a run for an already-pushed tag, verify the tag points to the reviewed commit and that no run or draft exists. Then dispatch the same workflow from `main` for that tag with `gh workflow run release.yml --ref main -f release_tag=v0.1.0`. Leave the tag on its original commit.
+
 **Release checklist for coding agents**
 
 1. Confirm the intended version and approval to publish. Review the diff for secrets, confirm that the configured public key still matches the production key, and run the regression suites.
