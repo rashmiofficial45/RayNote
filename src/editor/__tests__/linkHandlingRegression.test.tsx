@@ -20,6 +20,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { setPreferredBrowser } from "../../lib/webBrowsers";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import * as clipboard from "../../lib/clipboard";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
@@ -530,6 +531,76 @@ describe("Comprehensive Link Handling Regression Suite (Phases 1-13)", () => {
 
     const preview = document.querySelector('[aria-label="Link preview"]');
     expect(preview?.textContent).toBe(destination);
+  });
+
+  it("closes a link preview when the note scrolls", async () => {
+    await act(async () => root.render(
+      <Editor noteId="preview-scroll" initialContent='<p><a href="https://example.com">Link</a></p>' onUpdate={vi.fn()} />
+    ));
+    const link = host.querySelector(".tiptap a")!;
+    await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+    expect(document.querySelector('[aria-label="Link preview"]')).not.toBeNull();
+
+    const scroller = host.querySelector("[data-scroll-container]")!;
+    await act(async () => scroller.dispatchEvent(new Event("scroll")));
+    expect(document.querySelector('[aria-label="Link preview"]')).toBeNull();
+  });
+
+  it.each(["click", "shortcut"])("edits and removes an entire formatting-spanning link via %s", async (entryPoint) => {
+    let editor: TipTapEditor | null = null;
+    await act(async () => root.render(
+      <Editor
+        noteId={`format-spanning-link-${entryPoint}`}
+        initialContent='<p><a href="https://example.com">Read <strong>this</strong> guide</a> and <a href="https://example.com">keep this link</a></p>'
+        onUpdate={vi.fn()}
+        onEditorReady={(instance) => { editor = instance; }}
+      />
+    ));
+    const openEdit = async () => {
+      if (entryPoint === "click") {
+        const link = host.querySelector(".tiptap a strong")!;
+        await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+        await act(async () => document.querySelector<HTMLButtonElement>('[title="Edit link (⌘L)"]')!.click());
+      } else {
+        await act(async () => {
+          editor!.commands.setTextSelection(7);
+          window.dispatchEvent(new CustomEvent("raynote:open-link-popover", { detail: { mode: "edit" } }));
+        });
+      }
+    };
+
+    await openEdit();
+    const edit = document.querySelector('[aria-label="Edit link"]')!;
+    expect(edit.querySelector<HTMLInputElement>('[placeholder="Link text..."]')?.value).toBe("Read this guide");
+    const urlInput = edit.querySelector<HTMLInputElement>('[placeholder="https://example.com"]')!;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setValue.call(urlInput, "https://example.org");
+      urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => edit.querySelector<HTMLButtonElement>('[data-action="apply"]')!.click());
+    expect(host.querySelectorAll('.tiptap a[href="https://example.org"]')).toHaveLength(1);
+    expect(host.querySelector('.tiptap a[href="https://example.org"]')?.textContent).toBe("Read this guide");
+    expect(host.querySelector('.tiptap a[href="https://example.org"] strong')?.textContent).toBe("this");
+
+    await openEdit();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-action="unlink"]')!.click());
+    expect(host.querySelectorAll(".tiptap a")).toHaveLength(1);
+    expect(host.querySelector(".tiptap a")?.textContent).toBe("keep this link");
+    expect(host.querySelector(".tiptap strong")?.textContent).toBe("this");
+  });
+
+  it("reports a clipboard write failure without showing copy success", async () => {
+    const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(false);
+    await act(async () => root.render(
+      <Editor noteId="preview-copy-failure" initialContent='<p><a href="https://example.com">Link</a></p>' onUpdate={vi.fn()} />
+    ));
+    const link = host.querySelector(".tiptap a")!;
+    await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+    const copyButton = document.querySelector<HTMLButtonElement>('[title="Copy link URL"]')!;
+    await act(async () => copyButton.click());
+    expect(copy).toHaveBeenCalledWith("https://example.com");
+    expect(copyButton.title).toBe("Could not copy link");
   });
 
   it("dismisses the link preview on an outside click or native app switch", async () => {

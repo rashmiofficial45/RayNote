@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Copy,
   Check,
+  CircleAlert,
   Pencil,
   Trash2,
   X,
@@ -54,10 +55,11 @@ export function LinkPopover({
   const popoverRef = useRef<HTMLDivElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
+  const copyRequestRef = useRef<Promise<boolean> | null>(null);
 
   const [displayText, setDisplayText] = useState("");
   const [url, setUrl] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [position, setPosition] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
 
@@ -67,9 +69,23 @@ export function LinkPopover({
       setDisplayText(linkData.text || "");
       setUrl(linkData.href || "");
       setValidationError(null);
-      setCopied(false);
+      setCopyFeedback(null);
     }
+    return () => { copyRequestRef.current = null; };
   }, [isOpen, linkData, mode]);
+
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const timer = setTimeout(() => setCopyFeedback(null), 1500);
+    return () => clearTimeout(timer);
+  }, [copyFeedback]);
+
+  useLayoutEffect(() => {
+    if (!isOpen || mode !== "preview") return;
+    const scroller = editor?.view.dom.closest("[data-scroll-container]");
+    scroller?.addEventListener("scroll", onClose, { capture: true, passive: true });
+    return () => scroller?.removeEventListener("scroll", onClose, true);
+  }, [isOpen, mode, editor, onClose]);
 
   // Focus appropriate input field in edit mode
   useEffect(() => {
@@ -206,9 +222,10 @@ export function LinkPopover({
 
   const handleCopy = useCallback(async () => {
     if (!linkData?.href) return;
-    await copyToClipboard(linkData.href);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    const request = copyToClipboard(linkData.href);
+    copyRequestRef.current = request;
+    const copied = await request;
+    if (copyRequestRef.current === request) setCopyFeedback(copied ? "copied" : "failed");
   }, [linkData?.href]);
 
   const handleRemove = useCallback(() => {
@@ -338,11 +355,17 @@ export function LinkPopover({
             <button
               type="button"
               className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--btn-liquid-bg-hover)] transition-colors"
-              title={copied ? "Copied!" : "Copy link URL"}
+              title={copyFeedback === "copied" ? "Copied!" : copyFeedback === "failed" ? "Could not copy link" : "Copy link URL"}
               onClick={handleCopy}
             >
-              {copied ? <Check size={14} className="text-green-500" /> : <Copy size={14} />}
+              {copyFeedback === "copied" && <Check size={14} className="text-green-500" />}
+              {copyFeedback === "failed" && <CircleAlert size={14} className="text-red-500" />}
+              {!copyFeedback && <Copy size={14} />}
             </button>
+            <span className="sr-only" role="status">
+              {copyFeedback === "copied" && "Link copied"}
+              {copyFeedback === "failed" && "Could not copy link"}
+            </span>
             {onSwitchToEdit && (
               <button
                 type="button"

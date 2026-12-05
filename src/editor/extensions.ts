@@ -18,7 +18,8 @@ import { ShortcutsExtension } from "./shortcutsExtension";
 import { HorizontalRuleExtension } from "./horizontalRuleExtension";
 import { Markdown } from "@tiptap/markdown";
 import { Table } from "@tiptap/extension-table";
-import { columnResizing, tableEditing } from "@tiptap/pm/tables";
+import { tableEditing } from "@tiptap/pm/tables";
+import { createTableColumnResizing, ResizableTableView } from "./tableColumnResizing";
 import { TableRow } from "@tiptap/extension-table-row";
 import { TableCell } from "@tiptap/extension-table-cell";
 import { TableHeader } from "@tiptap/extension-table-header";
@@ -34,7 +35,7 @@ import { InternalNoteLink } from "./InternalNoteLink";
 const ResizableTable = Table.extend({
   addProseMirrorPlugins() {
     return [
-      columnResizing({
+      createTableColumnResizing({
         handleWidth: this.options.handleWidth,
         cellMinWidth: this.options.cellMinWidth,
         defaultCellMinWidth: this.options.cellMinWidth,
@@ -427,6 +428,7 @@ export function getExtensions(
     }),
     ResizableTable.configure({
       resizable: true,
+      View: ResizableTableView,
       handleWidth: 8,
       cellMinWidth: 80,
       allowTableNodeSelection: true,

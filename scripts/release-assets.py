@@ -1,0 +1,199 @@
+"""Prepare and publish the verified Apple Silicon installer and signed updater feed."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+UPDATE_ARCHIVE = "rayNote.app.tar.gz"
+APP_PUBLIC_KEY = "RAYNOTE_UPDATER_PUBLIC_KEY"
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path, payload):
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def parse_tag(tag):
+    match = TAG_PATTERN.fullmatch(tag)
+    if match:
+        return tuple(map(int, match.groups()))
+    raise SystemExit("Use a stable release tag in the form v1.2.3.")
+
+
+def validate_tag(tag):
+    parse_tag(tag)
+    version = tag[1:]
+    config = read_json(ROOT / "src-tauri/tauri.conf.json")
+    package = read_json(ROOT / "package.json")
+    with (ROOT / "src-tauri/Cargo.toml").open("rb") as file:
+        cargo = tomllib.load(file)
+    if {config["version"], package["version"], cargo["package"]["version"]} != {version}:
+        raise SystemExit("The tag, Tauri config, package.json, and Cargo.toml versions must match.")
+    return config
+
+
+def configure(repo, tag, output):
+    config = validate_tag(tag)
+    if os.environ.get("MACOSX_DEPLOYMENT_TARGET") != config["bundle"]["macOS"]["minimumSystemVersion"]:
+        raise SystemExit("The release deployment target must match the Tauri configuration.")
+    public_key = os.environ[APP_PUBLIC_KEY].strip()
+    if not public_key:
+        raise SystemExit(f"Set {APP_PUBLIC_KEY} to the Tauri updater public key.")
+    notarized = os.environ.get("RAYNOTE_RELEASE_MODE") == "notarized"
+    macos = {"hardenedRuntime": notarized}
+    if notarized:
+        macos["signingIdentity"] = os.environ["APPLE_SIGNING_IDENTITY"]
+    write_json(output, {
+        "bundle": {"createUpdaterArtifacts": True, "macOS": macos},
+        "plugins": {"updater": {
+            "pubkey": public_key,
+            "endpoints": [f"https://github.com/{repo}/releases/latest/download/latest.json"],
+            "requireSignedVersion": True,
+        }},
+    })
+
+
+def release_notes(tag):
+    notes = subprocess.check_output(
+        ["git", "for-each-ref", "--format=%(contents:subject)%0a%0a%(contents:body)", f"refs/tags/{tag}"],
+        cwd=ROOT, text=True,
+    ).strip()
+    return notes[:16000] or f"rayNote {tag[1:]}"
+
+
+def prepare(repo, tag, archive, output, scratch):
+    version = tag[1:]
+    parse_tag(tag)
+    if archive.name != UPDATE_ARCHIVE:
+        raise SystemExit("Unexpected name for the Tauri updater archive.")
+    signature_file = archive.with_name(archive.name + ".sig")
+    signature = signature_file.read_text(encoding="utf-8").strip()
+    raw_signature = base64.b64decode(signature, validate=True)
+    raw_public_key = base64.b64decode(os.environ[APP_PUBLIC_KEY].strip(), validate=True)
+
+    # Tauri wraps Minisign's textual key and signature in base64.
+    public_file = scratch / "public.minisign"
+    minisign_file = scratch / "signature.minisign"
+    public_file.write_bytes(raw_public_key)
+    minisign_file.write_bytes(raw_signature)
+    subprocess.run(
+        ["minisign", "-Vm", str(archive), "-p", str(public_file), "-x", str(minisign_file)],
+        check=True,
+    )
+    comment = next((line for line in raw_signature.decode().splitlines()
+                    if line.startswith("trusted comment: ")), "")
+    if f"version:{version}" not in comment.split("\t"):
+        raise SystemExit("The updater artifact signature must bind the release version.")
+
+    shutil.copyfile(archive, output / UPDATE_ARCHIVE)
+    shutil.copyfile(signature_file, output / signature_file.name)
+    write_json(output / "latest.json", {
+        "version": version,
+        "notes": release_notes(tag),
+        "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "platforms": {"darwin-aarch64": {
+            "signature": signature,
+            "url": f"https://github.com/{repo}/releases/download/{tag}/{UPDATE_ARCHIVE}",
+        }},
+    })
+
+
+def github_json(repo, path):
+    return json.loads(subprocess.check_output(
+        ["gh", "api", f"repos/{repo}{path}", "--paginate", "--slurp"] if "?" in path
+        else ["gh", "api", f"repos/{repo}{path}"],
+        text=True,
+    ))
+
+
+def publish(repo, tag, output):
+    version = parse_tag(tag)
+    expected_names = {
+        f"rayNote_{tag[1:]}_aarch64.dmg", UPDATE_ARCHIVE, UPDATE_ARCHIVE + ".sig", "latest.json",
+    }
+    actual_names = {path.name for path in output.iterdir() if path.is_file()}
+    if actual_names != expected_names | {"SHA256SUMS"}:
+        raise SystemExit("The release asset set is incomplete or unexpected.")
+    digests = dict(line.split("  ", 1)[::-1] for line in
+                   (output / "SHA256SUMS").read_text(encoding="utf-8").splitlines())
+    if digests.keys() != expected_names:
+        raise SystemExit("Release checksum names do not match the expected assets.")
+
+    digests["SHA256SUMS"] = hashlib.sha256((output / "SHA256SUMS").read_bytes()).hexdigest()
+    for name, expected_digest in digests.items():
+        if hashlib.sha256((output / name).read_bytes()).hexdigest() != expected_digest:
+            raise SystemExit(f"Release checksum mismatch for {name}.")
+    manifest = read_json(output / "latest.json")
+    expected_platform = {
+        "signature": (output / (UPDATE_ARCHIVE + ".sig")).read_text(encoding="utf-8").strip(),
+        "url": f"https://github.com/{repo}/releases/download/{tag}/{UPDATE_ARCHIVE}",
+    }
+    if (manifest.get("version") != tag[1:]
+            or manifest.get("platforms") != {"darwin-aarch64": expected_platform}
+            or not isinstance(manifest.get("notes"), str) or not manifest["notes"].strip()):
+        raise SystemExit("The update manifest does not match the signed release assets.")
+    if github_json(repo, "")["visibility"] != "public":
+        raise SystemExit("The updater requires a public release feed accessible without a token.")
+
+    releases = [release for page in github_json(repo, "/releases?per_page=100") for release in page]
+    for release in releases:
+        other_tag = release["tag_name"]
+        if other_tag == tag:
+            raise SystemExit(f"A release or draft already exists for {tag}. Inspect it before retrying.")
+        if not release["draft"] and not release["prerelease"] and TAG_PATTERN.fullmatch(other_tag):
+            if parse_tag(other_tag) >= version:
+                raise SystemExit("The stable update version must increase.")
+
+    subprocess.run(
+        ["gh", "release", "create", tag, "--repo", repo, "--draft", "--verify-tag", "--notes-file", "-",
+         "--title", f"rayNote {tag[1:]}", *(str(output / name) for name in sorted(actual_names))],
+        check=True, input=manifest["notes"], text=True,
+    )
+    # Keep this release invisible to updaters until GitHub confirms every uploaded byte.
+    releases = [release for page in github_json(repo, "/releases?per_page=100") for release in page]
+    draft = next((release for release in releases if release["tag_name"] == tag), None)
+    if draft is None:
+        raise SystemExit("The uploaded GitHub release draft could not be found.")
+    uploaded = {asset["name"]: asset.get("digest") for asset in draft["assets"] if asset["state"] == "uploaded"}
+    if not draft["draft"] or uploaded != {name: f"sha256:{digest}" for name, digest in digests.items()}:
+        raise SystemExit("GitHub did not verify the complete draft. Review it before publication.")
+    subprocess.run(
+        ["gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest"],
+        check=True,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("validate-tag").add_argument("tag")
+    for command in ("configure", "prepare", "publish"):
+        subparser = commands.add_parser(command)
+        subparser.add_argument("repo")
+        subparser.add_argument("tag")
+        if command == "prepare":
+            subparser.add_argument("archive", type=Path)
+        subparser.add_argument("output", type=Path)
+        if command == "prepare":
+            subparser.add_argument("scratch", type=Path)
+    args = vars(parser.parse_args())
+    command = args.pop("command")
+    {"validate-tag": validate_tag, "configure": configure, "prepare": prepare, "publish": publish}[command](**args)
+
+
+if __name__ == "__main__":
+    main()

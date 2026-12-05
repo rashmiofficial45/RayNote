@@ -49,6 +49,21 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
     const searchInput = container.querySelector(".find-bar-input") as HTMLInputElement;
     expect(searchInput).not.toBeNull();
     expect(searchInput.placeholder).toContain("Find in note");
+    expect(document.activeElement).toBe(searchInput);
+  });
+
+  it("selects the prefilled query immediately when Find opens", () => {
+    // Select "quick" in the note before opening Find.
+    editor.commands.setTextSelection({ from: 5, to: 10 });
+    act(() => {
+      root.render(<FindBar isOpen={true} onClose={vi.fn()} editor={editor} />);
+    });
+
+    const input = container.querySelector<HTMLInputElement>(".find-bar-input")!;
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("quick");
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("quick".length);
   });
 
   it("typing search query triggers setSearchTerm and updates search storage", () => {
@@ -92,7 +107,7 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
     expect((editor.storage as any).search.searchTerm).toBe("");
   });
 
-  it("reveals offscreen matches on Enter and Shift+Enter without blurring search", async () => {
+  it("reveals the first offscreen match while typing and navigates without blurring search", async () => {
     const viewport = document.createElement("div");
     viewport.dataset.scrollContainer = "";
     viewport.appendChild(editor.view.dom);
@@ -107,15 +122,17 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
       .mockReturnValue(new DOMRect(200, 56, 300, 40));
     const input = container.querySelector<HTMLInputElement>(".find-bar-input")!;
     input.focus();
+    const firstFoxPosition = editor.state.doc.firstChild!.textContent.indexOf("fox") + 1;
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation((pos) => {
+      const top = (pos === firstFoxPosition ? 800 : 1300) - viewport.scrollTop;
+      return { top, bottom: top + 20, left: 20, right: 20 };
+    });
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, "fox");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const { results } = (editor.storage as any).search;
-    vi.spyOn(editor.view, "coordsAtPos").mockImplementation((pos) => {
-      const top = (pos === results[1].from ? 1300 : 150) - viewport.scrollTop;
-      return { top, bottom: top + 20, left: 20, right: 20 };
-    });
+    expect(container.textContent).toContain("1 of 2");
+    expect(viewport.scrollTop).toBeGreaterThan(400);
     const enter = (shiftKey = false) => act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true }));
     });
@@ -127,7 +144,7 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
 
     await enter(true);
     expect(container.textContent).toContain("1 of 2");
-    expect(viewport.scrollTop).toBeLessThan(150);
+    expect(viewport.scrollTop).toBeLessThan(700);
     expect(document.activeElement).toBe(input);
   });
 
@@ -158,6 +175,12 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
 
     const replaceToggleBtn = container.querySelector("button[title='Toggle Replace']") as HTMLButtonElement;
     expect(replaceToggleBtn).not.toBeNull();
+
+    replaceToggleBtn.focus();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => { replaceToggleBtn.dispatchEvent(enter); });
+    // WebKit's default Enter action must be allowed to activate a focused button.
+    expect(enter.defaultPrevented).toBe(false);
 
     // Open replace row
     act(() => {

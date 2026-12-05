@@ -6,27 +6,77 @@ use uuid::Uuid;
 use chrono::Utc;
 
 static FLUSH_CONDVAR: std::sync::Condvar = std::sync::Condvar::new();
-static FLUSH_DONE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+static FLUSH_DONE: std::sync::Mutex<(u32, Option<bool>)> = std::sync::Mutex::new((0, None));
 
 #[tauri::command]
-pub fn flush_done(ok: Option<bool>) {
+pub fn flush_done(window: tauri::WebviewWindow, attempt: u32, ok: bool) {
+    if window.label() == "main" {
+        record_flush_done(attempt, ok);
+    }
+}
+
+fn record_flush_done(attempt: u32, ok: bool) {
     let mut done = FLUSH_DONE.lock().unwrap_or_else(|e| e.into_inner());
-    *done = Some(ok.unwrap_or(true));
-    FLUSH_CONDVAR.notify_all();
+    if done.0 == attempt && done.1.is_none() {
+        done.1 = Some(ok);
+        FLUSH_CONDVAR.notify_all();
+    }
 }
 
-pub fn begin_exit_flush() {
-    *FLUSH_DONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+pub fn begin_exit_flush() -> u32 {
+    let mut done = FLUSH_DONE.lock().unwrap_or_else(|e| e.into_inner());
+    let attempt = done.0.wrapping_add(1);
+    *done = (attempt, None);
+    attempt
 }
 
-pub fn wait_for_flush_done(timeout: std::time::Duration) -> bool {
+pub fn wait_for_flush_done(attempt: u32, timeout: std::time::Duration) -> bool {
     let done = FLUSH_DONE.lock().unwrap_or_else(|e| e.into_inner());
-    let (done, _) = FLUSH_CONDVAR.wait_timeout_while(done, timeout, |done| done.is_none()).unwrap_or_else(|e| e.into_inner());
-    *done == Some(true)
+    let (done, _) = FLUSH_CONDVAR
+        .wait_timeout_while(done, timeout, |done| done.0 == attempt && done.1.is_none())
+        .unwrap_or_else(|e| e.into_inner());
+    *done == (attempt, Some(true))
 }
 
 pub struct ToggleShortcuts(pub std::sync::Mutex<Vec<String>>);
 pub struct AlwaysOnTopState(pub std::sync::atomic::AtomicBool);
+
+#[tauri::command]
+pub fn get_app_architecture() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use tauri_nspanel::objc2_foundation::{
+            NSBundle, NSBundleExecutableArchitectureARM64, NSBundleExecutableArchitectureX86_64,
+        };
+
+        let (apple_silicon, intel) = autoreleasepool(|_| {
+            let mut apple_silicon = false;
+            let mut intel = false;
+            if let Some(architectures) = NSBundle::mainBundle().executableArchitectures() {
+                for architecture in architectures.iter() {
+                    let cpu_type = architecture.unsignedIntValue();
+                    apple_silicon |= cpu_type == NSBundleExecutableArchitectureARM64;
+                    intel |= cpu_type == NSBundleExecutableArchitectureX86_64;
+                }
+            }
+            (apple_silicon, intel)
+        });
+
+        match (apple_silicon, intel) {
+            (true, true) => return "Universal (Apple Silicon and Intel)",
+            (true, false) => return "Apple Silicon",
+            (false, true) => return "Intel",
+            (false, false) => {} // An unbundled development build may lack bundle metadata.
+        }
+    }
+
+    match std::env::consts::ARCH {
+        "aarch64" => "Apple Silicon",
+        "x86_64" => "Intel",
+        arch => arch,
+    }
+}
 
 #[tauri::command]
 pub fn set_toggle_shortcut(app: tauri::AppHandle, shortcut: Option<String>) -> Result<(), String> {

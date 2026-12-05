@@ -4,6 +4,9 @@ pub mod commands;
 mod window_geometry;
 mod resource_usage;
 mod web_browsers;
+mod clipboard_menu;
+#[cfg(target_os = "macos")]
+mod updates;
 use resource_usage::get_resource_sample;
 
 use database::Database;
@@ -422,77 +425,7 @@ fn setup_macos_panel(app: &tauri::App) {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    unsafe {
-        setup_macos_edit_menu();
-    }
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn setup_macos_edit_menu() {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-
-    let app_class = objc2::class!(NSApplication);
-    let shared_app: *mut AnyObject = msg_send![app_class, sharedApplication];
-
-    let existing_main_menu: *mut AnyObject = msg_send![shared_app, mainMenu];
-    let main_menu: *mut AnyObject = if existing_main_menu.is_null() {
-        let m: *mut AnyObject = msg_send![objc2::class!(NSMenu), new];
-        let _: () = msg_send![shared_app, setMainMenu: m];
-        m
-    } else {
-        existing_main_menu
-    };
-
-    let ns_str = |s: &[u8]| -> *mut AnyObject {
-        msg_send![objc2::class!(NSString), stringWithUTF8String: s.as_ptr()]
-    };
-
-    // 1. App Submenu (if empty)
-    let count: usize = msg_send![main_menu, numberOfItems];
-    if count == 0 {
-        let app_item: *mut AnyObject = msg_send![objc2::class!(NSMenuItem), new];
-        let app_menu: *mut AnyObject = msg_send![objc2::class!(NSMenu), new];
-        let _: () = msg_send![app_item, setSubmenu: app_menu];
-        let _: () = msg_send![main_menu, addItem: app_item];
-    }
-
-    // 2. Edit Submenu
-    let edit_title = ns_str(b"Edit\0");
-    let edit_item: *mut AnyObject = msg_send![objc2::class!(NSMenuItem), new];
-    let _: () = msg_send![edit_item, setTitle: edit_title];
-    let edit_menu: *mut AnyObject = msg_send![objc2::class!(NSMenu), alloc];
-    let edit_menu: *mut AnyObject = msg_send![edit_menu, initWithTitle: edit_title];
-
-    let add_item = |menu: *mut AnyObject, title: &[u8], sel: objc2::runtime::Sel, key: &[u8], mask: usize| {
-        let t = ns_str(title);
-        let k = ns_str(key);
-        let item: *mut AnyObject = msg_send![objc2::class!(NSMenuItem), alloc];
-        let item: *mut AnyObject = msg_send![item, initWithTitle: t, action: sel, keyEquivalent: k];
-        if mask > 0 {
-            let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
-        }
-        let _: () = msg_send![menu, addItem: item];
-    };
-
-    add_item(edit_menu, b"Undo\0", objc2::sel!(undo:), b"z\0", 1 << 20);
-    add_item(edit_menu, b"Redo\0", objc2::sel!(redo:), b"Z\0", 1 << 20);
-    let sep1: *mut AnyObject = msg_send![objc2::class!(NSMenuItem), separatorItem];
-    let _: () = msg_send![edit_menu, addItem: sep1];
-
-    add_item(edit_menu, b"Cut\0", objc2::sel!(cut:), b"x\0", 1 << 20);
-    add_item(edit_menu, b"Copy\0", objc2::sel!(copy:), b"c\0", 1 << 20);
-    add_item(edit_menu, b"Paste\0", objc2::sel!(paste:), b"v\0", 1 << 20);
-    add_item(edit_menu, b"Select All\0", objc2::sel!(selectAll:), b"a\0", 1 << 20);
-    let sep2: *mut AnyObject = msg_send![objc2::class!(NSMenuItem), separatorItem];
-    let _: () = msg_send![edit_menu, addItem: sep2];
-
-    // Dictation menu item: enables system dictation & Fn/Mic key natively in macOS
-    add_item(edit_menu, b"Start Dictation...\0", objc2::sel!(startDictation:), b"\0", 0);
-
-    let _: () = msg_send![edit_item, setSubmenu: edit_menu];
-    let _: () = msg_send![main_menu, addItem: edit_item];
+    clipboard_menu::install_dictation_item();
 }
 
 fn show_and_focus_main_panel_inner<R: tauri::Runtime>(manager: &impl Manager<R>) {
@@ -586,7 +519,9 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.plugin(tauri_nspanel::init());
+        builder = builder
+            .plugin(tauri_nspanel::init())
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     let app = builder
@@ -631,6 +566,9 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.manage(updates::Updates::new(app.config().plugins.0.get("updater")));
+
             // Initialize database
             let app_dir = app.path().app_data_dir().expect("Failed to get app data dir");
             let db = std::sync::Arc::new(Database::new(app_dir.clone()).expect("Failed to initialize database"));
@@ -741,10 +679,18 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            updates::get_app_update_state,
+            #[cfg(target_os = "macos")]
+            updates::check_for_app_update,
+            #[cfg(target_os = "macos")]
+            updates::install_app_update,
             get_all_notes,
+            get_app_architecture,
             get_resource_sample,
             web_browsers::list_web_browsers,
             web_browsers::open_web_link_in_browser,
+            clipboard_menu::set_clipboard_menu_shortcuts,
             set_toggle_shortcut,
             take_pending_note_link,
             get_recent_notes,
@@ -794,24 +740,36 @@ pub fn run() {
             tauri::RunEvent::Reopen { .. } => {
                 show_and_focus_main_panel(app_handle);
             }
-            tauri::RunEvent::ExitRequested { api, .. } => {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 static EXIT_APPROVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if EXIT_APPROVED.load(std::sync::atomic::Ordering::SeqCst) { return; }
                 api.prevent_exit();
+                #[cfg(target_os = "macos")]
+                if code == Some(updates::UPDATE_EXIT_CODE) && !updates::is_ready(app_handle) { return; }
                 if EXITING.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
-                commands::begin_exit_flush();
+                let attempt = commands::begin_exit_flush();
 
                 use tauri::Emitter;
-                let _ = app_handle.emit("app-will-exit", ());
+                let _ = app_handle.emit_to("main", "app-will-exit", attempt);
 
                 let handle_clone = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    let flushed = tauri::async_runtime::spawn_blocking(|| commands::wait_for_flush_done(std::time::Duration::from_secs(15))).await.unwrap_or(false);
+                    let flushed = tauri::async_runtime::spawn_blocking(move || {
+                        commands::wait_for_flush_done(attempt, std::time::Duration::from_secs(15))
+                    }).await.unwrap_or(false);
                     if !flushed {
-                        EXITING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        let _ = handle_clone.emit("app-exit-canceled", ());
-                        show_and_focus_main_panel(&handle_clone);
+                        // Serialize cancellation with queued native exit requests.
+                        let app = handle_clone.clone();
+                        let _ = handle_clone.run_on_main_thread(move || {
+                            #[cfg(target_os = "macos")]
+                            let canceled_update = updates::cancel_install_if_ready(&app);
+                            #[cfg(not(target_os = "macos"))]
+                            let canceled_update = false;
+                            EXITING.store(false, std::sync::atomic::Ordering::SeqCst);
+                            let _ = app.emit("app-exit-canceled", canceled_update);
+                            show_and_focus_main_panel(&app);
+                        });
                         return;
                     }
 
@@ -820,6 +778,22 @@ pub fn run() {
                         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
                     }
 
+                    #[cfg(target_os = "macos")]
+                    if updates::is_ready(&handle_clone) {
+                        let installer = handle_clone.clone();
+                        let installed = tauri::async_runtime::spawn_blocking(move || {
+                            updates::install_ready(&installer)
+                        }).await.unwrap_or(false);
+                        if !installed {
+                            EXITING.store(false, std::sync::atomic::Ordering::SeqCst);
+                            let _ = handle_clone.emit("app-exit-canceled", true);
+                            show_and_focus_main_panel(&handle_clone);
+                            return;
+                        }
+                        EXIT_APPROVED.store(true, std::sync::atomic::Ordering::SeqCst);
+                        handle_clone.request_restart();
+                        return;
+                    }
                     EXIT_APPROVED.store(true, std::sync::atomic::Ordering::SeqCst);
                     handle_clone.exit(0);
                 });

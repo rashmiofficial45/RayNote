@@ -32,35 +32,18 @@ show_pathbar = False
 show_sidebar = False
 
 # Files and symlinks
-app_path = os.environ.get('RAYNOTE_APP_PATH')
-if not app_path or not os.path.exists(app_path):
-    candidates = [
-        'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/rayNote.app',
-        'src-tauri/target/release/bundle/macos/rayNote.app',
-        '/Applications/rayNote.app',
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            app_path = c
-            break
+app_path = os.environ['RAYNOTE_APP_PATH']
+if not os.path.isdir(app_path) or os.path.basename(app_path) != 'rayNote.app':
+    raise FileNotFoundError("RAYNOTE_APP_PATH must select the rayNote.app bundle")
 
-if not app_path or not os.path.exists(app_path):
-    raise FileNotFoundError("Could not find rayNote.app in candidates or RAYNOTE_APP_PATH")
-
-files = [
-    app_path
-]
+files = [app_path]
 
 symlinks = {
     'Applications': '/Applications'
 }
 
-# Hide file extensions for cleaner look
-hide_extensions = [
-    'rayNote.app'
-]
-
 # Hide background and volume icon from Finder window
+# Hiding the app extension would add Finder metadata to the signed bundle.
 hide = [
     '.background.png',
     '.VolumeIcon.icns'

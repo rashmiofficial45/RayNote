@@ -29,6 +29,7 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSApplication", "NSPanel"] }
 block2 = "0.6"
 tauri-nspanel = "2.1"
+tauri-plugin-updater = "2.14.1"
 
 [profile.release]
 codegen-units = 1

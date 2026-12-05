@@ -8,6 +8,7 @@ import { copyToClipboard } from "../../lib/clipboard";
 import { getBlockContentRects } from "../../extensions/useBlockDrag";
 import { describe, expect, it, vi } from "vitest";
 import mermaid from "mermaid";
+import { FloatingCodeBlockToolbar } from "../FloatingCodeBlockToolbar";
 import { mountMermaidPreview } from "../mermaidPreview";
 import { MarkdownViewerModal } from "../../components/MarkdownViewerModal";
 import { getExtensions } from "../extensions";
@@ -28,6 +29,58 @@ const source = "flowchart LR\nA[Build] --> B[Deploy]";
 const markdown = "# Diagrams\n\n~~~MERMAID\n" + source + "\n~~~\n\n```javascript\nlet n = 1;\n```";
 
 describe("Mermaid fences", () => {
+  it("keeps Mermaid actions as the only toolbar while the diagram source is open", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      disconnect() {}
+    });
+    const host = document.createElement("div");
+    const editorHost = document.createElement("div");
+    const toolbarHost = document.createElement("div");
+    host.append(editorHost, toolbarHost);
+    document.body.append(host);
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 600));
+    const editor = new Editor({
+      element: editorHost,
+      extensions: getExtensions(),
+      content: markdownToTipTapHtml(markdown),
+      editorProps: { handleScrollToSelection: () => true },
+    });
+    const root = createRoot(toolbarHost);
+    try {
+      await act(async () => root.render(<FloatingCodeBlockToolbar editor={editor} scrollContainerRef={{ current: host }} />));
+      const block = host.querySelector(".mermaid-block")!;
+      const pre = block.querySelector("pre")!;
+      vi.spyOn(pre, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 60, 400, 180));
+      await act(async () => block.querySelector<HTMLButtonElement>('[aria-label="Edit Mermaid code"]')!.click());
+      expect(pre.hidden).toBe(false);
+      expect(block.querySelector('[aria-label="Show diagram"]')).not.toBeNull();
+      expect(block.querySelector('[aria-label="Copy Mermaid code"]')).not.toBeNull();
+      expect(block.querySelector('[aria-label="Delete Mermaid diagram"]')).not.toBeNull();
+      expect(toolbarHost.querySelector('[aria-label="Select code block language"]')).toBeNull();
+      expect(toolbarHost.querySelector('[aria-label="Copy code"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      editor.destroy();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("widens state label wrapping without changing the supplied diagram source", async () => {
+    const host = document.createElement("div");
+    const code = "stateDiagram-v2\nActive --> PartiallyCommitted: last statement done";
+    const close = mountMermaidPreview(host, code);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[role="img"]')).not.toBeNull());
+      expect(mermaid.initialize).toHaveBeenLastCalledWith(expect.objectContaining({ state: { wrappingWidth: 200 } }));
+      expect(mermaid.render).toHaveBeenLastCalledWith(expect.any(String), code, expect.any(HTMLElement));
+    } finally {
+      close();
+    }
+  });
+
   it("shows the diagram by default and retains editable, exportable source", () => {
     const host = document.createElement("div");
     document.body.append(host);

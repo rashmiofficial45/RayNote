@@ -12,6 +12,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getPreferredBrowser } from '../../lib/webBrowsers';
 import { getStoredGlassClarity } from '../../lib/theme';
 import { ZOOM_KEYS } from '../../lib/zoom';
+import * as db from '../../lib/db';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue({ notes_count: 0, size_bytes: 0, db_path: '/tmp/disposable.db' }), isTauri: () => true }));
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn().mockResolvedValue(undefined), listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onFocusChanged: vi.fn().mockResolvedValue(() => {}) }) }));
@@ -33,6 +34,42 @@ async function drawToolbar() {
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="Appearance"]')!.click());
 }
 describe('Cross-window preference controls', () => {
+  it('rejects re-enabling a shortcut claimed by another enabled command', async () => {
+    localStorage.setItem('notefast_settings_active_pane', 'commands');
+    localStorage.setItem('notefast_commands_config', JSON.stringify([
+      { id: 'browse', enabled: false },
+      { id: 'find', hotkey: '⌘P' },
+    ]));
+    await act(async () => root.render(<SettingsApp />));
+
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Toggle Search & Navigate Notes"]')!;
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => toggle.click());
+
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(host.textContent).toContain('"⌘P" is already assigned to "Find in Note".');
+  });
+
+  it('refreshes Storage when returning from the editor or re-entering the pane', async () => {
+    const stats = { notes_count: 2, size_bytes: 1024, db_path: '/tmp/disposable.db' };
+    const load = vi.spyOn(db, 'getStorageStats').mockImplementation(async () => ({ ...stats }));
+    localStorage.setItem('notefast_settings_active_pane', 'storage');
+    await act(async () => root.render(<SettingsApp />));
+
+    stats.notes_count = 3;
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(host.querySelector('dd')?.textContent).toBe('3');
+
+    const pane = (title: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('.settings-sidebar-item'))
+      .find((button) => button.textContent?.trim() === title)!;
+    await act(async () => pane('General').click());
+    load.mockClear();
+    stats.notes_count = 4;
+    await act(async () => pane('Storage').click());
+    expect(load).toHaveBeenCalledOnce();
+    expect(host.querySelector('dd')?.textContent).toBe('4');
+  });
+
   it('reveals Settings after the saved theme and pane have committed', async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', {});
     localStorage.setItem('notefast_theme_mode', 'light');

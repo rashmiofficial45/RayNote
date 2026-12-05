@@ -42,8 +42,22 @@ export function MarkdownViewerModal({
   const [viewMode, setViewMode] = useState<"rendered" | "raw">("rendered");
   const [copied, setCopied] = useState(false);
   const importingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const renderedRef = useRef<HTMLDivElement>(null);
+
+  const isOpen = fileData !== null;
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const previousFocus = document.activeElement;
+    closeButtonRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!fileData) return;
@@ -51,9 +65,6 @@ export function MarkdownViewerModal({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
-      } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-        e.preventDefault();
-        openSettingsWindow().catch(console.error);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -128,8 +139,22 @@ export function MarkdownViewerModal({
   return (
     <div className="command-overlay" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="md-viewer-modal"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key !== "Tab" || !dialogRef.current) return;
+          const controls = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button, input, select, textarea, [tabindex]',
+          )).filter(control => control.tabIndex >= 0 && !control.matches(':disabled') && !control.closest('[hidden]'));
+          const lastControl = controls[controls.length - 1];
+          const destination = event.shiftKey ? lastControl : controls[0];
+          const boundary = event.shiftKey ? controls[0] : lastControl;
+          if (destination && event.target === boundary) {
+            event.preventDefault();
+            destination.focus();
+          }
+        }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="md-viewer-heading"
@@ -170,6 +195,7 @@ export function MarkdownViewerModal({
               <Settings size={14} />
             </button>
             <button
+              ref={closeButtonRef}
               type="button"
               className="md-viewer-close-btn"
               onClick={onClose}
@@ -244,8 +270,41 @@ export function MarkdownViewerModal({
           const link = (event.target as HTMLElement).closest('a');
           if (!link) return;
           const href = link.getAttribute('href');
-          if (!href || href.startsWith('#')) return;
+          if (!href) return;
           event.preventDefault();
+          if (href.startsWith('#')) {
+            const fragment = href.slice(1);
+            if (!fragment || !renderedRef.current) return;
+            let targetId: string;
+            try {
+              targetId = decodeURIComponent(fragment);
+            } catch {
+              return;
+            }
+            const rendered = renderedRef.current;
+            const ids = new Set<string>();
+            for (const element of rendered.querySelectorAll('[id]')) {
+              if (element.id === targetId) {
+                element.scrollIntoView({ block: "start" });
+                return;
+              }
+              ids.add(element.id);
+            }
+            for (const heading of rendered.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+              if (heading.id) continue;
+              const base = (heading.textContent ?? "").toLowerCase().trim()
+                .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+              if (!base) continue;
+              let id = base;
+              for (let suffix = 1; ids.has(id); suffix++) id = `${base}-${suffix}`;
+              if (id === targetId) {
+                heading.scrollIntoView({ block: "start" });
+                return;
+              }
+              ids.add(id);
+            }
+            return;
+          }
           if (/^(https?:|mailto:)/i.test(href)) {
             void safeOpenUrl(href).then((opened) => {
               if (!opened) onShowToast?.("Could not open link");

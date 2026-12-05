@@ -34,9 +34,7 @@ describe("EditorCharCount Component", () => {
     return {
       state: {
         doc: {
-          get textContent() {
-            return currentText;
-          },
+          descendants: vi.fn((visit: (node: { text: string }) => void) => visit({ text: currentText })),
         },
       },
       on: vi.fn((event: string, callback: (...args: any[]) => void) => {
@@ -55,9 +53,6 @@ describe("EditorCharCount Component", () => {
         const callbacks = listeners["transaction"] || [];
         callbacks.forEach((cb) => cb({ transaction: { docChanged } }));
       },
-      setDocText(newText: string) {
-        currentText = newText;
-      },
       getListeners(event: string) {
         return listeners[event] || [];
       },
@@ -68,7 +63,7 @@ describe("EditorCharCount Component", () => {
     const mockEditor = createMockEditor("");
 
     act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
+      root.render(<EditorCharCount editor={mockEditor} />);
     });
 
     const el = container.querySelector(".editor-char-count");
@@ -79,7 +74,7 @@ describe("EditorCharCount Component", () => {
     const mockEditor = createMockEditor("A");
 
     act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
+      root.render(<EditorCharCount editor={mockEditor} />);
     });
 
     const el = container.querySelector(".editor-char-count");
@@ -90,7 +85,7 @@ describe("EditorCharCount Component", () => {
     const mockEditor = createMockEditor("x".repeat(12500));
 
     act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
+      root.render(<EditorCharCount editor={mockEditor} />);
     });
 
     const el = container.querySelector(".editor-char-count");
@@ -101,28 +96,32 @@ describe("EditorCharCount Component", () => {
     const mockEditor = createMockEditor("Hello");
 
     act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
+      root.render(<EditorCharCount editor={mockEditor} />);
     });
 
     let el = container.querySelector(".editor-char-count");
     expect(el?.textContent).toBe("5 characters");
+    expect(mockEditor.state.doc.descendants).toHaveBeenCalledTimes(1);
 
     act(() => {
+      mockEditor.emitTransaction(true, "Hello, w");
       mockEditor.emitTransaction(true, "Hello, world!");
     });
+    expect(mockEditor.state.doc.descendants).toHaveBeenCalledTimes(1);
     act(() => {
       vi.advanceTimersByTime(200);
     });
 
     el = container.querySelector(".editor-char-count");
     expect(el?.textContent).toBe("13 characters");
+    expect(mockEditor.state.doc.descendants).toHaveBeenCalledTimes(2);
   });
 
   it("does not trigger recalculation or state update when transaction.docChanged is false", () => {
     const mockEditor = createMockEditor("Unchanged text");
 
     act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
+      root.render(<EditorCharCount editor={mockEditor} />);
     });
 
     let el = container.querySelector(".editor-char-count");
@@ -131,35 +130,19 @@ describe("EditorCharCount Component", () => {
     // Simulating cursor move / selection transaction without document change
     act(() => {
       mockEditor.emitTransaction(false);
+      vi.advanceTimersByTime(200);
     });
 
     el = container.querySelector(".editor-char-count");
     expect(el?.textContent).toBe("14 characters");
-  });
-
-  it("resynchronizes count when switching to a different note", () => {
-    const mockEditor = createMockEditor("First Note Content");
-
-    act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
-    });
-
-    expect(container.querySelector(".editor-char-count")?.textContent).toBe("18 characters");
-
-    // Simulate switching active note
-    mockEditor.setDocText("Short");
-    act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-2" />);
-    });
-
-    expect(container.querySelector(".editor-char-count")?.textContent).toBe("5 characters");
+    expect(mockEditor.state.doc.descendants).toHaveBeenCalledTimes(1);
   });
 
   it("cleans up transaction listener on unmount", () => {
     const mockEditor = createMockEditor("Content");
 
     act(() => {
-      root.render(<EditorCharCount editor={mockEditor} noteId="note-1" />);
+      root.render(<EditorCharCount editor={mockEditor} />);
     });
 
     expect(mockEditor.getListeners("transaction").length).toBe(1);
@@ -173,7 +156,7 @@ describe("EditorCharCount Component", () => {
 
   it("handles null editor gracefully without crashing", () => {
     act(() => {
-      root.render(<EditorCharCount editor={null} noteId="note-1" />);
+      root.render(<EditorCharCount editor={null} />);
     });
 
     const el = container.querySelector(".editor-char-count");

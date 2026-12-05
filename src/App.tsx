@@ -1,5 +1,5 @@
 import { DEFAULT_ZOOM, readZoom, ZOOM_KEYS, ZOOM_MODE_KEY, type ZoomMode } from "./lib/zoom";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type Event as TauriEvent } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 /**
  * NoteFast Main Application Controller (App.tsx)
@@ -54,6 +54,7 @@ import {
   extractTitleFromMarkdown,
 } from "./lib/utils";
 import type { Editor } from "@tiptap/core";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { smartToggleMark } from "./editor/formatMemory";
 import { dismissSlashCommand } from "./editor/SlashCommand";
 import { ensureFirstLineHeading } from "./editor/markdownUtils";
@@ -85,13 +86,14 @@ import {
 } from "./lib/db";
 import { initTheme } from "./lib/theme";
 import { useRevealWindow } from "./lib/useRevealWindow";
+import { useUpdateNotifications } from "./lib/appUpdates";
 import { registerEditorFlushHandler } from "./lib/editorFlush";
 import { registerClearAllNotesHandler } from "./lib/noteDeletion";
 import { noteCache } from "./lib/noteCache";
 import { titleStore } from "./lib/titleStore";
 import { blockSelectionPluginKey } from "./extensions/BlockSelection";
 import { broadcastSync, listenToSettingsSync, matchesEvent, nativeShortcut, isHyperActive } from "./lib/settingsSync";
-import { getStoredCommandsConfig, OPEN_TRASH_HOTKEY, CommandRow } from "./lib/commandsConfig";
+import { getStoredCommandsConfig, getClipboardMenuShortcuts, OPEN_TRASH_HOTKEY, CommandRow } from "./lib/commandsConfig";
 import {
   Check,
   Copy,
@@ -152,6 +154,9 @@ function App() {
   // Active fetch tracker to guard against out-of-order SQLite responses
   const activeFetchIdRef = useRef(0);
   const [isClearingNotes, setIsClearingNotes] = useState(false);
+  const [isExiting, setIsExiting] = useState(false);
+  const exitingRef = useRef(false);
+  const releaseExitLock = useRef<(() => void) | null>(null);
   const [moveToTrash, setMoveToTrash] = useState<{ id: string; title: string } | null>(null);
   const clearingNotesRef = useRef<Promise<void> | null>(null);
   const deletingNoteRef = useRef<string | null>(null);
@@ -175,13 +180,13 @@ function App() {
     scroller: HTMLElement;
     block: Element;
     offset: number;
-    atEnd: boolean;
+    edge: "start" | "end" | null;
   } | null>(null);
   useLayoutEffect(() => {
     const anchor = fullscreenScrollAnchor.current;
     fullscreenScrollAnchor.current = null;
     if (!anchor) return;
-    const { scroller, block, offset, atEnd } = anchor;
+    const { scroller, block, offset, edge } = anchor;
     function restoreScroll() {
       const content = block.parentElement;
       if (!content || !scroller.contains(block)) return;
@@ -191,7 +196,10 @@ function App() {
         - Math.max(offset, 52 - bounds.height);
       const contentBottom = content.getBoundingClientRect().bottom;
       const lastPage = Math.max(0, scroller.scrollTop + contentBottom - viewport.bottom);
-      scroller.scrollTo({ top: atEnd ? lastPage : Math.max(0, Math.min(target, lastPage)), behavior: "instant" });
+      let top = Math.max(0, Math.min(target, lastPage));
+      if (edge === "start") top = 0;
+      if (edge === "end") top = lastPage;
+      scroller.scrollTo({ top, behavior: "instant" });
     }
     restoreScroll();
     const observer = new ResizeObserver(() => {
@@ -232,11 +240,16 @@ function App() {
           else last = middle;
         }
         const block = blocks[first];
+        // A note that fits the fullscreen viewport can be at both edges.
+        // Its zero scroll offset takes precedence when returning to windowed mode.
+        let edge: "start" | "end" | null = null;
+        if (scroller.scrollTop <= 2) edge = "start";
+        else if (content.getBoundingClientRect().bottom <= viewport.bottom + 2) edge = "end";
         fullscreenScrollAnchor.current = {
           scroller,
           block,
           offset: block.getBoundingClientRect().top - top,
-          atEnd: content.getBoundingClientRect().bottom <= viewport.bottom + 2,
+          edge,
         };
       }
       setIsFullscreen(await invoke<boolean>("toggle_note_fullscreen"));
@@ -463,6 +476,7 @@ function App() {
       setToast(null);
     }, 1900);
   }, []);
+  useUpdateNotifications(firstViewReady || initialViewReady.current, showToast);
 
   const handleSwitchFailed = useCallback(
     (failedId: string, err: unknown) => {
@@ -538,6 +552,7 @@ function App() {
    *    (`activeFetchIdRef`) to prevent out-of-order race conditions.
    */
   const handleSelectNote = useCallback((id: string, summaryHint?: NoteSummary, recordHistory = true, historyIndex?: number) => {
+    if (exitingRef.current) return;
     if (recordHistory && navigationHistoryRef.current.ids[navigationHistoryRef.current.index] === id &&
         selectedNoteIdRef.current === id) return;
     const requestId = ++activeFetchIdRef.current;
@@ -1188,6 +1203,7 @@ function App() {
    * 3. Prepends the summary to the note list and selects it immediately.
    */
   const handleNewNote = useCallback(async () => {
+    if (exitingRef.current) return;
     try {
       const note = await createNote();
       noteCache.set(note.id, note.content, note.updated_at, note.title, 0);
@@ -1265,18 +1281,27 @@ function App() {
   useEffect(() => {
     let disposed = false;
     const stops: (() => void)[] = [];
-    const subscribe = (event: string, action: () => void | Promise<unknown>) => {
-      listen(event, action).then(stop => { if (disposed) stop(); else stops.push(stop); }).catch(console.error);
+    const subscribe = <T,>(event: string, action: (event: TauriEvent<T>) => void | Promise<unknown>) => {
+      listen<T>(event, action).then(stop => { if (disposed) stop(); else stops.push(stop); }).catch(console.error);
     };
     subscribe("new-note", () => nativeActionsRef.current.handleNewNote());
     subscribe("note-fullscreen-exited-by-resize", () => setIsFullscreen(false));
     const openPending = async () => {
-      if (disposed || !nativeActionsRef.current.isBootReady) return;
+      if (disposed || exitingRef.current || !nativeActionsRef.current.isBootReady) return;
       const id = await invoke<string | null>("take_pending_note_link");
       if (!disposed && id) nativeActionsRef.current.handleSelectNote(id);
     };
     subscribe("open-note", openPending);
-    subscribe("app-exit-canceled", () => nativeActionsRef.current.showToast("Unable to quit: changes could not be saved. Please retry or copy your text.", <AlertTriangle size={14} />));
+    subscribe<boolean>("app-exit-canceled", (event) => {
+      exitingRef.current = false;
+      setIsExiting(false);
+      releaseExitLock.current?.();
+      releaseExitLock.current = null;
+      const message = event?.payload === true
+        ? "Update canceled. See Settings → About."
+        : "Unable to quit: changes could not be saved. Please retry or copy your text.";
+      nativeActionsRef.current.showToast(message, <AlertTriangle size={14} />);
+    });
     return () => { disposed = true; stops.forEach(stop => stop()); };
   }, []);
   useEffect(() => {
@@ -1295,6 +1320,7 @@ function App() {
     try {
       invoke("set_toggle_shortcut", { shortcut: command?.enabled === false ? null : nativeShortcut(command?.hotkey || "⌘⇧Space") }).catch(console.error);
     } catch (error) { console.error("Invalid global shortcut", error); }
+    invoke("set_clipboard_menu_shortcuts", { shortcuts: getClipboardMenuShortcuts(commandsConfig) }).catch(console.error);
   }, [commandsConfig]);
 
   const handleOpenCommandPalette = useCallback(
@@ -1346,10 +1372,31 @@ function App() {
 
   useEffect(() => {
     const unlistenPromise = registerExitFlushHandler(() => {
-      // 1. Flush pending title to saveQueue
+      // Commit the title and coalesced localStorage notes cache before acknowledging quit.
       flushPendingTitle();
-      // 2. Synchronously commit coalesced localStorage notes cache
       cachedNotesWriterRef.current.flush();
+    }, () => {
+      if (clearingNotesRef.current || deletingNoteRef.current ||
+          (selectedNoteIdRef.current && getEditorNoteId() !== selectedNoteIdRef.current)) {
+        throw new Error("A note is still loading or being moved");
+      }
+      exitingRef.current = true;
+      setIsExiting(true);
+      const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;
+      if (editor && !editor.isDestroyed) {
+        const wasEditable = editor.isEditable;
+        const lock = new PluginKey("app-exit");
+        editor.registerPlugin(new Plugin({
+          key: lock,
+          filterTransaction: transaction => !transaction.docChanged,
+        }));
+        releaseExitLock.current = () => {
+          if (editor.isDestroyed) return;
+          editor.unregisterPlugin(lock);
+          editor.setEditable(wasEditable, false);
+        };
+        editor.setEditable(false, false);
+      }
     });
     return () => {
       unlistenPromise?.then((unlisten) => unlisten());
@@ -1474,7 +1521,7 @@ function App() {
    */
   const handleDeleteNote = useCallback(
     async (id: string) => {
-      if (deletingNoteRef.current || clearingNotesRef.current) return;
+      if (exitingRef.current || deletingNoteRef.current || clearingNotesRef.current) return;
       deletingNoteRef.current = id;
       setIsClearingNotes(true);
       try {
@@ -1521,12 +1568,13 @@ function App() {
   );
 
   const requestMoveToTrash = useCallback((id: string) => {
-    if (deletingNoteRef.current || clearingNotesRef.current) return;
+    if (exitingRef.current || deletingNoteRef.current || clearingNotesRef.current) return;
     const note = activeNote?.id === id ? activeNote : notes.find((item) => item.id === id);
     setMoveToTrash({ id, title: note?.title || "Untitled Note" });
   }, [activeNote, notes]);
 
   const handleClearAllNotes = useCallback((): Promise<void> => {
+    if (exitingRef.current) return Promise.reject(new Error("rayNote is preparing to close."));
     if (clearingNotesRef.current) return clearingNotesRef.current;
     if (deletingNoteRef.current) return Promise.reject(new Error("A note is being deleted. Please try again."));
     setIsClearingNotes(true);
@@ -1843,7 +1891,7 @@ function App() {
    */
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (clearingNotesRef.current || deletingNoteRef.current) {
+      if (exitingRef.current || clearingNotesRef.current || deletingNoteRef.current) {
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -1864,6 +1912,12 @@ function App() {
         if (!cmd.enabled) return false;
         return matchesEvent(e, cmd.hotkey);
       };
+
+      // Quick View owns keyboard input while the underlying note is covered.
+      if (previewFile &&
+          !isTriggered("hide", "⌘W") &&
+          !isTriggered("quit", "⌘Q") &&
+          !isTriggered("settings", "⌘,")) return;
 
       if (isTriggered("open-trash", OPEN_TRASH_HOTKEY)) {
         e.preventDefault();
@@ -2103,10 +2157,6 @@ function App() {
           setDroppedFilePrompt(null);
           return;
         }
-        if (previewFile) {
-          setPreviewFile(null);
-          return;
-        }
         if (visiblePanel === "shortcuts") {
           closeShortcuts();
           return;
@@ -2206,8 +2256,8 @@ function App() {
   return (
     <div
       className={`app-shell ${isCursorInPage ? "is-cursor-in-page is-interactive" : "is-idle"}${isFullscreen ? " is-fullscreen" : ""}`}
-      inert={isClearingNotes}
-      aria-busy={isClearingNotes}
+      inert={isClearingNotes || isExiting}
+      aria-busy={isClearingNotes || isExiting}
       onMouseEnter={() => setIsMouseOverApp(true)}
       onMouseLeave={() => setIsMouseOverApp(false)}
       onPointerMove={() => {

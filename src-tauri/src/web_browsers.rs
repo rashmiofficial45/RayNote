@@ -27,6 +27,59 @@ fn browser_icon(path: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn has_primary_handler_rank(entry: &tauri_nspanel::objc2_foundation::NSDictionary) -> bool {
+    use tauri_nspanel::objc2_foundation::NSString;
+
+    let rank = entry
+        .objectForKey(&NSString::from_str("LSHandlerRank"))
+        .and_then(|rank| rank.downcast::<NSString>().ok());
+    !rank.is_some_and(|rank| matches!(rank.to_string().as_str(), "Alternate" | "None"))
+}
+
+#[cfg(target_os = "macos")]
+fn declares_primary_html_viewer(bundle: &tauri_nspanel::objc2_foundation::NSBundle) -> bool {
+    use tauri_nspanel::objc2_foundation::{NSArray, NSDictionary, NSString};
+
+    let Some(document_types) = bundle
+        .objectForInfoDictionaryKey(&NSString::from_str("CFBundleDocumentTypes"))
+        .and_then(|types| types.downcast::<NSArray>().ok())
+    else {
+        return false;
+    };
+    let role_key = NSString::from_str("CFBundleTypeRole");
+    let content_types = NSString::from_str("LSItemContentTypes");
+    let extensions = NSString::from_str("CFBundleTypeExtensions");
+    document_types.iter().any(|entry| {
+        let Some(entry) = entry.downcast_ref::<NSDictionary>() else {
+            return false;
+        };
+        let is_viewer = entry
+            .objectForKey(&role_key)
+            .and_then(|role| role.downcast::<NSString>().ok())
+            .is_some_and(|role| role.to_string() == "Viewer");
+        is_viewer
+            && has_primary_handler_rank(entry)
+            && [
+                (&content_types, &["public.html", "public.xhtml"][..]),
+                (&extensions, &["html", "htm"][..]),
+            ]
+            .into_iter()
+            .any(|(key, web_types)| {
+                entry
+                    .objectForKey(key)
+                    .and_then(|values| values.downcast::<NSArray>().ok())
+                    .is_some_and(|values| {
+                        values.iter().any(|value| {
+                            value.downcast_ref::<NSString>().is_some_and(|value| {
+                                web_types.contains(&value.to_string().as_str())
+                            })
+                        })
+                    })
+            })
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn declares_browser_role(bundle: &tauri_nspanel::objc2_foundation::NSBundle) -> bool {
     use tauri_nspanel::objc2_foundation::{NSArray, NSDictionary, NSString};
 
@@ -36,16 +89,12 @@ fn declares_browser_role(bundle: &tauri_nspanel::objc2_foundation::NSBundle) -> 
     else {
         return false;
     };
-    let rank_key = NSString::from_str("LSHandlerRank");
     let schemes_key = NSString::from_str("CFBundleURLSchemes");
-    url_types.iter().any(|entry| {
+    let has_web_handler = url_types.iter().any(|entry| {
         let Some(entry) = entry.downcast_ref::<NSDictionary>() else {
             return false;
         };
-        let rank = entry
-            .objectForKey(&rank_key)
-            .and_then(|rank| rank.downcast::<NSString>().ok());
-        if rank.is_some_and(|rank| matches!(rank.to_string().as_str(), "Alternate" | "None")) {
+        if !has_primary_handler_rank(entry) {
             return false;
         }
         let Some(schemes) = entry
@@ -61,7 +110,18 @@ fn declares_browser_role(bundle: &tauri_nspanel::objc2_foundation::NSBundle) -> 
                     .downcast_ref::<NSString>()
                     .is_some_and(|scheme| matches!(scheme.to_string().as_str(), "http" | "https"))
             })
-    })
+    });
+    if !has_web_handler {
+        return false;
+    }
+
+    // Some developer tools register web URLs for auxiliary views. A browser in
+    // this category also offers to open HTML documents as a regular viewer.
+    let is_developer_tool = bundle
+        .objectForInfoDictionaryKey(&NSString::from_str("LSApplicationCategoryType"))
+        .and_then(|category| category.downcast::<NSString>().ok())
+        .is_some_and(|category| category.to_string() == "public.app-category.developer-tools");
+    !is_developer_tool || declares_primary_html_viewer(bundle)
 }
 
 #[cfg(target_os = "macos")]
@@ -171,3 +231,6 @@ pub async fn open_web_link_in_browser(url: String, bundle_id: String) -> Result<
         Err("Browser selection requires macOS".into())
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

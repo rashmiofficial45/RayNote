@@ -177,8 +177,8 @@ export async function flushSaveQueue(): Promise<void> {
 /**
  * Notifies the native backend that pending frontend saves have flushed completely before app exit.
  */
-export async function flushDone(ok = true): Promise<void> {
-  return ok ? invoke("flush_done") : invoke("flush_done", { ok: false });
+function flushDone(attempt: number, ok: boolean): Promise<void> {
+  return invoke("flush_done", { attempt, ok });
 }
 
 /**
@@ -227,18 +227,22 @@ export function registerPanelHideHandler(onHideCallback?: () => void): Promise<U
  * Registers an event listener for "app-will-exit" from Rust.
  * Flushes active editor debounce, title timer, drains saveQueue, and notifies Rust via flush_done.
  */
-export function registerExitFlushHandler(flushPendingCallback?: () => void): Promise<UnlistenFn> | undefined {
+export function registerExitFlushHandler(
+  flushPendingCallback?: () => void,
+  prepareToExit?: () => void,
+): Promise<UnlistenFn> | undefined {
   try {
-    return listen("app-will-exit", async () => {
+    return listen<number>("app-will-exit", async ({ payload: attempt }) => {
       try {
+        prepareToExit?.();
         const editorFlush = activeEditorFlush?.();
         flushPendingCallback?.();
         await editorFlush;
         await flushSaveQueue();
-        await flushDone();
+        await flushDone(attempt, true);
       } catch (error) {
         console.error("Exit canceled: unsaved changes could not be persisted", error);
-        await flushDone(false);
+        await flushDone(attempt, false);
       }
     });
   } catch { return undefined; }

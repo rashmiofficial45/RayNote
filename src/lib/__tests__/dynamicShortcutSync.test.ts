@@ -6,6 +6,7 @@ import {
   saveCommandsConfig,
   getCommandHotkey,
   detectShortcutConflict,
+  getClipboardMenuShortcuts,
   CommandRow,
 } from "../commandsConfig";
 import { matchesEvent } from "../settingsSync";
@@ -122,6 +123,24 @@ describe("Dynamic Keyboard Shortcut Synchronization", () => {
       // Free hotkey should NOT conflict
       const freeConflict = detectShortcutConflict("⌘⌥⇧J", "bold", config);
       expect(freeConflict).toBeNull();
+    });
+
+    it("recognizes that modifier order cannot distinguish two shortcuts", () => {
+      expect(detectShortcutConflict("⌥⌘C", "copy", DEFAULT_COMMANDS)?.id).toBe("code_block");
+    });
+
+    it("passes configured Cut, Copy, and Paste keys to the native menu", () => {
+      const configuration = DEFAULT_COMMANDS.map((command) => {
+        if (command.id === "copy") return { ...command, hotkey: "⌘⌥Y" };
+        if (command.id === "paste") return { ...command, enabled: false };
+        return command;
+      });
+
+      expect(getClipboardMenuShortcuts(configuration)).toEqual({
+        cut: { key: "x", meta: true, alt: false, ctrl: false, shift: false },
+        copy: { key: "y", meta: true, alt: true, ctrl: false, shift: false },
+        paste: null,
+      });
     });
   });
 

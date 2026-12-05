@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./storage";
-import { listenToSettingsSync } from "./settingsSync";
+import { listenToSettingsSync, parseHotkey } from "./settingsSync";
 
 /**
  * commandsConfig.ts - Centralized Command & Shortcut Configuration Engine
@@ -21,6 +21,32 @@ export interface CommandRow {
 }
 
 export const OPEN_TRASH_HOTKEY = "⇧⌘T";
+export const CLIPBOARD_COMMAND_IDS = ["cut", "copy", "paste"] as const;
+
+export function clipboardMenuShortcut(hotkey: string) {
+  const shortcut = parseHotkey(hotkey);
+  if (!shortcut || shortcut.hyper || !(shortcut.meta || shortcut.ctrl || shortcut.alt)) return null;
+
+  const specialKeys: Record<string, string> = {
+    arrowup: "\uf700", arrowdown: "\uf701", arrowleft: "\uf702", arrowright: "\uf703",
+    enter: "\r", tab: "\t", escape: "\x1b", backspace: "\x08", delete: "\uf728",
+    home: "\uf729", end: "\uf72b", pageup: "\uf72c", pagedown: "\uf72d",
+  };
+  const functionKey = /^f([1-9]|[12]\d|3[0-5])$/.exec(shortcut.key);
+  const key = functionKey
+    ? String.fromCharCode(0xf703 + Number(functionKey[1]))
+    : specialKeys[shortcut.key] ?? shortcut.key;
+  if (key.length !== 1) return null;
+  const { meta, ctrl, alt, shift } = shortcut;
+  return { key, meta, ctrl, alt, shift };
+}
+
+export function getClipboardMenuShortcuts(commands: CommandRow[]) {
+  return Object.fromEntries(CLIPBOARD_COMMAND_IDS.map((id) => {
+    const { hotkey, enabled } = getCommandHotkey(commands, id);
+    return [id, enabled ? clipboardMenuShortcut(hotkey) : null];
+  }));
+}
 
 export const DEFAULT_COMMANDS: CommandRow[] = [
   // App & Window Commands
@@ -104,7 +130,13 @@ export function getStoredCommandsConfig(): CommandRow[] {
     if (!Array.isArray(parsed)) return DEFAULT_COMMANDS;
     return DEFAULT_COMMANDS.map((def) => {
       const found = parsed.find((p: any) => p && p.id === def.id);
-      return found ? { ...def, ...found } : def;
+      if (!found) return def;
+      const command = { ...def, ...found };
+      if (CLIPBOARD_COMMAND_IDS.some((id) => id === def.id)
+          && (typeof command.hotkey !== "string" || !clipboardMenuShortcut(command.hotkey))) {
+        command.hotkey = def.hotkey;
+      }
+      return command;
     });
   } catch {
     return DEFAULT_COMMANDS;
@@ -157,13 +189,14 @@ export function detectShortcutConflict(
 ): CommandRow | null {
   if (!newHotkey || newHotkey.trim() === "") return null;
   const list = commands && commands.length > 0 ? commands : getStoredCommandsConfig();
-  const normalizedNew = newHotkey.trim().toUpperCase();
+  const shortcutKey = (hotkey: string) => splitHotkeyToKeys(hotkey.trim().toUpperCase()).join("");
+  const normalizedNew = shortcutKey(newHotkey);
   const targetId = normalizeId(commandId);
 
   for (const cmd of list) {
     if (cmd.id === commandId || normalizeId(cmd.id) === targetId) continue;
     if (cmd.enabled === false) continue;
-    if (cmd.hotkey && cmd.hotkey.trim().toUpperCase() === normalizedNew) {
+    if (cmd.hotkey && shortcutKey(cmd.hotkey) === normalizedNew) {
       return cmd;
     }
   }

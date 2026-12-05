@@ -2,6 +2,7 @@ import { Extension, CommandProps } from "@tiptap/react";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { isMermaidLanguage } from "./mermaidPreview";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -208,6 +209,8 @@ function findMatches(doc: ProseMirrorNode, term: string): SearchMatch[] {
   const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
   doc.descendants((node: ProseMirrorNode, pos: number) => {
     if (!node.isTextblock) return;
+    // Diagram source is edited through its own controls and is normally hidden.
+    if (node.type.name === "codeBlock" && isMermaidLanguage(node.attrs.language)) return false;
     let text = "";
     let start = pos + 1;
     const collect = () => {

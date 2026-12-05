@@ -185,6 +185,7 @@ function renderMermaid(source: string, dark: boolean, signal: AbortSignal) {
       suppressErrorRendering: true,
       htmlLabels: false,
       theme: dark ? "dark" : "default",
+      state: { wrappingWidth: 200 },
       secure: [
         "secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges",
         "suppressErrorRendering", "dompurifyConfig", "themeCSS", "htmlLabels",

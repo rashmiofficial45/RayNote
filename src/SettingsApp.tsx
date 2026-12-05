@@ -1,4 +1,6 @@
 import { ResourceUsage } from "./components/ResourceUsage";
+import { SoftwareUpdates } from "./components/SoftwareUpdates";
+import { useAppUpdateState } from "./lib/appUpdates";
 import { WebBrowserSetting } from "./components/WebBrowserSetting";
 import { GlassClaritySlider } from "./components/GlassClaritySlider";
 import { DEFAULT_ZOOM, readZoom, ZOOM_KEYS, type ZoomMode } from "./lib/zoom";
@@ -70,6 +72,8 @@ import {
   getStoredCommandsConfig,
   saveCommandsConfig,
   detectShortcutConflict,
+  CLIPBOARD_COMMAND_IDS,
+  clipboardMenuShortcut,
 } from "./lib/commandsConfig";
 
 const SETTINGS_PANES = {
@@ -145,6 +149,10 @@ export default function SettingsApp() {
     return "general";
   });
 
+  const update = useAppUpdateState();
+  const applyingUpdate = update?.status.kind === "downloading" ||
+    update?.status.kind === "verifying" || update?.status.kind === "installing";
+
   // Appearance & Theme State
   const [themeMode, setThemeMode] = useState<ThemeMode>(getStoredThemeMode);
   const [accent, setAccent] = useState<AccentColor>(getStoredAccent);
@@ -182,9 +190,11 @@ export default function SettingsApp() {
 
   // Storage Stats
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const storageRequest = useRef(0);
   const [isClearing, setIsClearing] = useState(false);
   const [clearAgreed, setClearAgreed] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [appArchitecture, setAppArchitecture] = useState<string | null>(null);
 
   const headerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLElement>(null);
@@ -193,14 +203,23 @@ export default function SettingsApp() {
     if (contentRef.current) contentRef.current.scrollTop = 0;
   }, [activePane]);
 
+  useEffect(() => {
+    if (activePane !== "about" || appArchitecture) return;
+    let disposed = false;
+    invoke<string>("get_app_architecture")
+      .then((architecture) => {
+        if (!disposed) setAppArchitecture(architecture);
+      })
+      .catch(() => {});
+    return () => { disposed = true; };
+  }, [activePane, appArchitecture]);
+
   // The theme and the selected pane must commit before the window is shown.
   React.useLayoutEffect(initTheme, []);
   useRevealWindow(true);
 
-  // Initialize storage stats and real-time sync listeners on mount
+  // Initialize real-time sync listeners on mount.
   useEffect(() => {
-    loadStorageStats();
-
     const stopSync = listenToSettingsSync({
       onThemeModeChange: setThemeMode,
       onAccentChange: setAccent,
@@ -265,14 +284,30 @@ export default function SettingsApp() {
     };
   }, []);
 
-  const loadStorageStats = async () => {
+  const loadStorageStats = useCallback(async () => {
+    const request = ++storageRequest.current;
     try {
       const stats = await getStorageStats();
-      setStorageStats(stats);
+      if (request === storageRequest.current) setStorageStats(stats);
     } catch (err) {
       console.error("Failed to load storage stats:", err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (activePane !== "storage") return;
+    void loadStorageStats();
+    window.addEventListener("focus", loadStorageStats);
+    const stopSync = listenToSettingsSync({
+      onNotesUpdated: loadStorageStats,
+      onNotesCleared: loadStorageStats,
+    });
+    return () => {
+      storageRequest.current++;
+      window.removeEventListener("focus", loadStorageStats);
+      stopSync();
+    };
+  }, [activePane, loadStorageStats]);
 
   const handlePaneChange = (pane: SettingsPane) => {
     if (pane === activePane) return;
@@ -286,14 +321,20 @@ export default function SettingsApp() {
   };
 
   const shortcutChangePendingRef = useRef(false);
-  const handleUpdateHotkey = useCallback(async (id: string, newHotkey: string) => {
-    if (shortcutChangePendingRef.current) return;
-
-    // Detect conflict with another existing command
-    const conflict = detectShortcutConflict(newHotkey, id, commands);
+  const hasShortcutConflict = useCallback((hotkey: string, id: string) => {
+    const conflict = detectShortcutConflict(hotkey, id, commands);
     if (conflict) {
-      setActionMessage(`"${newHotkey}" is already assigned to "${conflict.title}".`);
-      setTimeout(() => setActionMessage(null), 3500);
+      const message = `"${hotkey}" is already assigned to "${conflict.title}".`;
+      setActionMessage(message);
+      setTimeout(() => setActionMessage((current) => current === message ? null : current), 3500);
+    }
+    return Boolean(conflict);
+  }, [commands]);
+
+  const handleUpdateHotkey = useCallback(async (id: string, newHotkey: string) => {
+    if (shortcutChangePendingRef.current || hasShortcutConflict(newHotkey, id)) return;
+    if (CLIPBOARD_COMMAND_IDS.some((clipboardId) => clipboardId === id) && !clipboardMenuShortcut(newHotkey)) {
+      setActionMessage("Clipboard shortcuts need a standard modifier and key.");
       return;
     }
 
@@ -316,7 +357,7 @@ export default function SettingsApp() {
       broadcastSync({ type: "commands_config", value: updated });
       return updated;
     });
-  }, [commands]);
+  }, [commands, hasShortcutConflict]);
 
   const handleResetHotkey = useCallback((id: string) => {
     const defaultCmd = DEFAULT_COMMANDS.find((c) => c.id === id);
@@ -355,7 +396,12 @@ export default function SettingsApp() {
       }
 
       if (result) {
-        handleUpdateHotkey(recordingCommandId, result);
+        const isClipboard = CLIPBOARD_COMMAND_IDS.some((id) => id === recordingCommandId);
+        const physicalKey = e.code.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1];
+        const shortcut = isClipboard && e.altKey && physicalKey
+          ? `${getKeystrokeModifierString(e)}${physicalKey}`
+          : result;
+        handleUpdateHotkey(recordingCommandId, shortcut);
         setRecordingCommandId(null);
         setRecordedModifiers("");
       }
@@ -543,6 +589,7 @@ export default function SettingsApp() {
     const command = commands.find(c => c.id === id);
     if (!command) return;
     const enabled = !command.enabled;
+    if (enabled && hasShortcutConflict(command.hotkey, id)) return;
     if (id === "toggle") {
       shortcutChangePendingRef.current = true;
       try {
@@ -628,7 +675,7 @@ export default function SettingsApp() {
         </div>
       </header>
 
-      <nav className="settings-sidebar" aria-label="Settings sections">
+      <nav className="settings-sidebar" aria-label="Settings sections" inert={applyingUpdate}>
         {(Object.keys(SETTINGS_PANES) as SettingsPane[]).map(pane => {
           const { label, icon: Icon, tone } = SETTINGS_PANES[pane];
           return (
@@ -646,7 +693,7 @@ export default function SettingsApp() {
         })}
       </nav>
 
-      <main ref={contentRef} className="settings-body-content" aria-labelledby="settings-pane-title">
+      <main ref={contentRef} className="settings-body-content" aria-labelledby="settings-pane-title" inert={applyingUpdate && activePane !== "about"}>
         {actionMessage && (
           <div className="settings-action-banner" role="status">
             <span>{actionMessage}</span>
@@ -1202,10 +1249,13 @@ export default function SettingsApp() {
               <img src="/app-icon.png" alt="" width={76} height={76} />
               <div>
                 <h2>rayNote</h2>
-                <p>Version 0.1.0</p>
-                <p className="settings-about-platform">macOS Apple Silicon (Universal)</p>
+                {update?.installedVersion && <p>Version {update.installedVersion}</p>}
+                <p className="settings-about-platform">
+                  {appArchitecture ? `macOS ${appArchitecture}` : "macOS"}
+                </p>
               </div>
             </div>
+            <SoftwareUpdates status={update?.status} />
             <ResourceUsage />
             <div className="settings-card">
               <div className="settings-row">

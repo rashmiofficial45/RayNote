@@ -49,6 +49,8 @@ export function FloatingCodeBlockToolbar({
     (preEl: HTMLElement): { top: number; right: number } | null => {
       const container = scrollContainerRef.current;
       if (!container || !preEl || preEl.hidden || !document.body.contains(preEl)) return null;
+      // Mermaid owns its diagram actions even while its source is visible.
+      if (preEl.closest(".mermaid-block")) return null;
 
       // The toolbar sits inside the zoomed content wrapper (offsetParent)
       const parentEl =

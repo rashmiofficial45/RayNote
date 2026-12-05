@@ -23,6 +23,7 @@ export function DocumentTickSlider({
   const activeIndexRef = useRef(0);
   const rafId = useRef<number | null>(null);
   const dragRafId = useRef<number | null>(null);
+  const activeDrag = useRef<{ pointerId: number; clientY: number } | null>(null);
 
   // Responsive: only hide on microscopic window size (< 180px width or < 140px height)
   useEffect(() => {
@@ -138,7 +139,7 @@ export function DocumentTickSlider({
           cancelAnimationFrame(rafId.current);
           rafId.current = null;
         }
-        if (dragRafId.current) {
+        if (dragRafId.current !== null) {
           cancelAnimationFrame(dragRafId.current);
           dragRafId.current = null;
         }
@@ -158,7 +159,7 @@ export function DocumentTickSlider({
         cancelAnimationFrame(rafId.current);
         rafId.current = null;
       }
-      if (dragRafId.current) {
+      if (dragRafId.current !== null) {
         cancelAnimationFrame(dragRafId.current);
         dragRafId.current = null;
       }
@@ -219,36 +220,43 @@ export function DocumentTickSlider({
 
   // Pointer drag directly on the right bars
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || activeDrag.current) return;
     e.preventDefault();
     e.stopPropagation();
+    activeDrag.current = { pointerId: e.pointerId, clientY: e.clientY };
     setIsDragging(true);
     e.currentTarget.setPointerCapture(e.pointerId);
 
-    const ratio = getRatioFromClientY(e.clientY);
-    scrollToRatio(ratio, false);
+    scrollToRatio(getRatioFromClientY(e.clientY));
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
+    const drag = activeDrag.current;
+    if (drag?.pointerId !== e.pointerId) return;
     e.preventDefault();
 
-    if (dragRafId.current) cancelAnimationFrame(dragRafId.current);
-    const clientY = e.clientY;
+    drag.clientY = e.clientY;
+    if (dragRafId.current !== null) return;
     dragRafId.current = requestAnimationFrame(() => {
-      const ratio = getRatioFromClientY(clientY);
-      scrollToRatio(ratio, false);
+      dragRafId.current = null;
+      scrollToRatio(getRatioFromClientY(drag.clientY));
     });
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isDragging) {
-      setIsDragging(false);
-      if (dragRafId.current) cancelAnimationFrame(dragRafId.current);
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Safe release
-      }
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activeDrag.current?.pointerId !== e.pointerId) return;
+    activeDrag.current = null;
+    setIsDragging(false);
+    if (dragRafId.current !== null) {
+      cancelAnimationFrame(dragRafId.current);
+      dragRafId.current = null;
+    }
+    // Pointerup can arrive before the queued movement reaches its next frame.
+    if (e.type === "pointerup") {
+      scrollToRatio(getRatioFromClientY(e.clientY));
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
 
@@ -275,8 +283,9 @@ export function DocumentTickSlider({
         className="doc-tick-slider-track"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        onLostPointerCapture={finishDrag}
       >
         <div className="doc-tick-column">
           {ticks.map((tick, index) => {

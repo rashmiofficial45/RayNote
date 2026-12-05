@@ -5,10 +5,13 @@ import { createRoot, Root } from "react-dom/client";
 import SettingsApp from "../../SettingsApp";
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn().mockResolvedValue({
-    notes_count: 42,
-    size_bytes: 1048576,
-    db_path: "/Users/test/Library/Application Support/rayNote/notes.db",
+  invoke: vi.fn(async (command: string) => {
+    if (command === "get_app_architecture") return "Apple Silicon";
+    return {
+      notes_count: 42,
+      size_bytes: 1048576,
+      db_path: "/Users/test/Library/Application Support/rayNote/notes.db",
+    };
   }),
 }));
 
@@ -106,7 +109,7 @@ describe("Settings sidebar navigation", () => {
     });
     expect(items[3].hasAttribute("aria-current")).toBe(true);
     expect(host.textContent).toContain("rayNote");
-    expect(host.textContent).toContain("Universal");
+    expect(host.querySelector(".settings-about-platform")?.textContent).toBe("macOS Apple Silicon");
     expect(host.textContent).toContain("Tech Stack");
   });
 

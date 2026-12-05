@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useLayoutEffect, useRef } from "react";
 import { Editor, useEditorState } from "@tiptap/react";
 import { Search, ChevronUp, ChevronDown, X, Replace, ArrowRight } from "lucide-react";
 import type { SearchStorage } from "../editor/searchExtension";
@@ -16,8 +16,8 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
   const [showReplace, setShowReplace] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const replaceInputRef = useRef<HTMLInputElement>(null);
   const findBarRef = useRef<HTMLDivElement>(null);
+  const selectQueryOnOpen = useRef<string | null>(null);
 
   // Subscribed via useEditorState so match count and current index update automatically on doc edits & rescans
   const searchState = useEditorState({
@@ -35,42 +35,38 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
   const matchCount = searchState?.matchCount ?? 0;
   const currentIndex = searchState?.currentIndex ?? 0;
 
-  // Handle opening
-  useEffect(() => {
-    if (isOpen && editor) {
-      const { from, to } = editor.state.selection;
-      let effectiveQuery = query;
-      if (from !== to) {
-        const text = editor.state.doc.textBetween(from, to).trim();
-        if (text && text.length < 60 && !text.includes("\n")) {
-          setQuery(text);
-          effectiveQuery = text;
-        }
-      }
-      editor.commands.setSearchTerm(effectiveQuery);
-      const focusTimer = setTimeout(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }, 50);
-      return () => clearTimeout(focusTimer);
-    } else if (!isOpen && editor) {
-      editor.commands.clearSearch();
+  // Transfer focus before the next keystroke can reach the note.
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      selectQueryOnOpen.current = null;
+      editor?.commands.clearSearch();
+      return;
     }
+
+    searchInputRef.current?.focus({ preventScroll: true });
+    let effectiveQuery = query;
+    const selection = editor?.state.selection;
+    if (editor && selection && !selection.empty) {
+      const text = editor.state.doc.textBetween(selection.from, selection.to).trim();
+      if (text && text.length < 60 && !text.includes("\n")) {
+        setQuery(text);
+        effectiveQuery = text;
+      }
+    }
+    selectQueryOnOpen.current = effectiveQuery;
+    editor?.commands.setSearchTerm(effectiveQuery);
   }, [isOpen, editor]);
 
-  const handleSearchChange = (val: string) => {
-    setQuery(val);
+  useLayoutEffect(() => {
+    const input = searchInputRef.current;
+    if (input && input.value === selectQueryOnOpen.current) {
+      input.select();
+      selectQueryOnOpen.current = null;
+    }
+  }, [isOpen, editor, query]);
+
+  const revealCurrentMatch = () => {
     if (!editor) return;
-    editor.commands.setSearchTerm(val);
-  };
-
-  const navigateMatch = (direction: "next" | "previous") => {
-    if (!editor || matchCount === 0) return;
-    const moved = direction === "next"
-      ? editor.commands.nextSearchResult()
-      : editor.commands.previousSearchResult();
-    if (!moved) return;
-
     // ProseMirror ignores scrollIntoView while the search input owns DOM focus.
     const search = (editor.storage as { search?: SearchStorage }).search;
     const match = search?.results[search.currentIndex];
@@ -89,6 +85,20 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
       viewport.scrollTop += (target.top + target.bottom - top - bottom) / 2;
     }
   };
+
+  const handleSearchChange = (val: string) => {
+    setQuery(val);
+    editor?.commands.setSearchTerm(val);
+    revealCurrentMatch();
+  };
+
+  const navigateMatch = (direction: "next" | "previous") => {
+    if (!editor || matchCount === 0) return;
+    const moved = direction === "next"
+      ? editor.commands.nextSearchResult()
+      : editor.commands.previousSearchResult();
+    if (moved) revealCurrentMatch();
+  };
   const handleNext = () => navigateMatch("next");
   const handlePrevious = () => navigateMatch("previous");
 
@@ -104,7 +114,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
 
   const handleClose = () => {
     if (editor) {
-      (editor.commands as any).clearSearch();
+      editor.commands.clearSearch();
       editor.commands.focus();
     }
     onClose();
@@ -115,7 +125,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
       e.preventDefault();
       e.stopPropagation();
       handleClose();
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && e.target === searchInputRef.current && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (e.shiftKey) {
         handlePrevious();
@@ -190,12 +200,11 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
         <div className="find-bar-row replace-row">
           <ArrowRight size={13} className="find-bar-icon" />
           <input
-            ref={replaceInputRef}
             type="text"
             value={replacement}
             onChange={(e) => setReplacement(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 e.stopPropagation();
                 handleReplaceCurrent();

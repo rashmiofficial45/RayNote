@@ -10,7 +10,10 @@ import { noteCache } from '../../lib/noteCache';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue(undefined), isTauri: () => true }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}), emit: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFocused: () => Promise.resolve(true), onFocusChanged: () => Promise.resolve(() => {}), setFocus: () => Promise.resolve() }) }));
-vi.mock('../TitleBar', () => ({ TitleBar: (props: any) => <button data-open-palette onClick={props.onOpenCommandPalette}>Palette</button> }));
+vi.mock('../TitleBar', () => ({ TitleBar: (props: any) => <>
+  <button data-open-palette onClick={props.onOpenCommandPalette}>Palette</button>
+  <button data-toggle-fullscreen onClick={props.onToggleFullscreen}>Fullscreen</button>
+</> }));
 const initialEditor = vi.hoisted(() => ({ props: null as null | {
   noteId: string | null;
   onInitialDocumentSettled?: (id: string, loaded: boolean) => void;
@@ -32,6 +35,69 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); noteCache.clear(); });
 describe('App native wiring and Escape precedence', () => {
+  it('restores the configured clipboard shortcuts to the native Edit menu', async () => {
+    localStorage.setItem('notefast_commands_config', JSON.stringify([
+      { id: 'copy', hotkey: '⌥⌘Y' },
+      { id: 'paste', enabled: false },
+    ]));
+    await act(async () => root.render(<App />));
+    expect(invoke).toHaveBeenCalledWith('set_clipboard_menu_shortcuts', {
+      shortcuts: {
+        cut: { key: 'x', ctrl: false, alt: false, shift: false, meta: true },
+        copy: { key: 'y', ctrl: false, alt: true, shift: false, meta: true },
+        paste: null,
+      },
+    });
+  });
+
+  it('keeps the underlying note selected when navigating with Quick View open', async () => {
+    const note = { id: 'active', title: 'Active note', content: '', preview: '', created_at: '', updated_at: '', is_pinned: false };
+    vi.mocked(db.getRecentNotes).mockResolvedValue([note]);
+    vi.spyOn(db, 'getNote').mockResolvedValue(note);
+    const getAdjacentNote = vi.spyOn(db, 'getAdjacentNote').mockResolvedValue(null);
+    await act(async () => root.render(<App />));
+    const fileInput = host.querySelectorAll<HTMLInputElement>('input[type="file"]')[1];
+    Object.defineProperty(fileInput, 'files', { value: [new File(['# Preview'], 'test.md')] });
+    await act(async () => fileInput.dispatchEvent(new Event('change', { bubbles: true })));
+    await act(async () => { await import('../MarkdownViewerModal'); });
+    expect(host.querySelector('.md-viewer-modal')).not.toBeNull();
+    await act(async () => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true,
+    })));
+    expect(getAdjacentNote).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'top when the entire note fits', height: 700, fullscreenScrollTop: 0, expected: 0 },
+    { label: 'bottom when the reader scrolled there', height: 1100, fullscreenScrollTop: 300, expected: 700 },
+  ])('returns to the $label in fullscreen', async ({ height, fullscreenScrollTop, expected }) => {
+    await act(async () => root.render(<App />));
+    const scroller = document.createElement('div');
+    scroller.dataset.scrollContainer = '';
+    scroller.innerHTML = '<div class="tiptap"><h1>Note</h1><p>Contents</p></div>';
+    host.querySelector('.app-shell')!.append(scroller);
+
+    let fullscreen = false;
+    const content = scroller.firstElementChild!;
+    vi.spyOn(scroller, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 500, fullscreen ? 800 : 400));
+    vi.spyOn(content, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, -scroller.scrollTop, 500, height));
+    vi.spyOn(content.firstElementChild!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 60 - scroller.scrollTop, 500, 50));
+    const scrollTo = vi.spyOn(scroller, 'scrollTo');
+    await vi.mocked(invoke).withImplementation(async (command) => {
+      if (command !== 'toggle_note_fullscreen') return;
+      fullscreen = !fullscreen;
+      return fullscreen;
+    }, async () => {
+      const fullscreenButton = host.querySelector<HTMLButtonElement>('[data-toggle-fullscreen]')!;
+      await act(async () => fullscreenButton.click());
+      scroller.scrollTop = fullscreenScrollTop;
+      scrollTo.mockClear();
+      await act(async () => fullscreenButton.click());
+    });
+
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: expected, behavior: 'instant' });
+  });
+
   it('reveals the native window only after the initial document has settled', async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', {});
     const note = { id: 'active', title: 'Active note', content: '', preview: '', created_at: '', updated_at: '', is_pinned: false };

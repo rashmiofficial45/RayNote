@@ -16,10 +16,10 @@ import { clearFormatMemory } from "./formatMemory";
  */
 
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Extension } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import { Extension, getMarkRange } from "@tiptap/core";
+import { Plugin, type Transaction } from "@tiptap/pm/state";
 import { useEditor, EditorContent } from "@tiptap/react";
-import { useEffect, useRef, useCallback, useState, useMemo, memo } from "react";
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, memo } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getExtensions } from "./extensions";
 import { SlashCommand } from "./SlashCommand";
@@ -48,11 +48,6 @@ import { resolveContextMenuState, ContextMenuState } from "./contextMenuUtils";
 import { LinkPopover, LinkPopoverData } from "./LinkPopover";
 import { safeOpenUrl } from "../lib/linkUtils";
 
-export interface EditorCharCountProps {
-  editor: any;
-  noteId: string;
-}
-
 /**
  * Adaptive debounce thresholds based on ProseMirror document size proxy (content.size).
  * Balances UI frame budget during continuous typing bursts against persistence frequency.
@@ -76,68 +71,33 @@ export function getAdaptiveDebounceDelay(docSize: number): number {
   return DEBOUNCE_THRESHOLDS.DELAY_SMALL_MS;
 }
 
-export const EditorCharCount = memo(function EditorCharCount({
-  editor,
-  noteId,
-}: EditorCharCountProps) {
-  /**
-   * Calculates character count incrementally across text nodes without creating or concatenating
-   * intermediate string buffers in JavaScript heap. Debounced by 200ms during typing bursts.
-   */
-  const getDocCharCount = (doc: any): number => {
-    if (!doc) return 0;
-    if (typeof doc.descendants === "function") {
-      let chars = 0;
-      doc.descendants((node: any) => {
-        if (node.isText && node.text) {
-          chars += node.text.length;
-        }
-        return true;
-      });
-      return chars;
-    }
-    return doc.textContent?.length ?? 0;
-  };
+function getDocCharCount(doc: ProseMirrorNode | undefined): number {
+  let count = 0;
+  // Count text nodes without concatenating the full document into a string.
+  doc?.descendants(node => { count += node.text?.length ?? 0; });
+  return count;
+}
 
-  const [count, setCount] = useState<number>(() => {
-    const doc = editor?.state?.doc;
-    return getDocCharCount(doc);
-  });
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+export const EditorCharCount = memo(function EditorCharCount({ editor }: { editor: any }) {
+  const [count, setCount] = useState(() => getDocCharCount(editor?.state.doc));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor) return;
 
-    const computeCount = () => {
-      const doc = editor.state?.doc;
-      const c = getDocCharCount(doc);
-      setCount((prev: number) => (prev === c ? prev : c));
-    };
-
-    // Immediate initial computation on load or note change
-    computeCount();
-
-    // Debounce recalculation by ~200ms during active typing to avoid O(N) traversals per keystroke
-    const handleTransaction = ({ transaction }: { transaction: any }) => {
-      if (transaction.docChanged) {
-        if (debounceTimerRef.current) {
-          clearTimeout(debounceTimerRef.current);
-        }
-        debounceTimerRef.current = setTimeout(() => {
-          computeCount();
-        }, 200);
-      }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const handleTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) return;
+      clearTimeout(timer);
+      // Avoid traversing large notes on every keystroke.
+      timer = setTimeout(() => setCount(getDocCharCount(editor.state.doc)), 200);
     };
 
     editor.on("transaction", handleTransaction);
     return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
+      clearTimeout(timer);
       editor.off("transaction", handleTransaction);
     };
-  }, [editor, noteId]);
+  }, [editor]);
 
   return (
     <div className="editor-char-count">
@@ -318,33 +278,20 @@ export function Editor({
     const { selection, doc } = state;
     const { from, to, empty } = selection;
 
-    // Check if caret or selection is inside a link mark
     const $from = doc.resolve(from);
-    const linkMark = $from.marks().find((m: any) => m.type.name === "link");
+    const linkType = state.schema.marks.link;
+    const linkMark = linkType.isInSet($from.nodeAfter?.marks ?? [])
+      ?? linkType.isInSet($from.nodeBefore?.marks ?? []);
+    const linkRange = linkMark && getMarkRange($from, linkType, linkMark.attrs);
 
-    if (linkMark) {
-      let start = from;
-      let end = to;
-      $from.parent.forEach((child: any, offset: number) => {
-        if (child.marks.some((m: any) => m.type.name === "link" && m.attrs.href === linkMark.attrs.href)) {
-          const nodeStart = $from.start() + offset;
-          const nodeEnd = nodeStart + child.nodeSize;
-          if (nodeStart <= from && nodeEnd >= from) {
-            start = nodeStart;
-            end = nodeEnd;
-          }
-        }
-      });
-
-      const linkText = doc.textBetween(start, end, " ");
+    if (linkMark && linkRange) {
       setLinkPopover({
         isOpen: true,
         mode,
         data: {
-          text: linkText,
+          text: doc.textBetween(linkRange.from, linkRange.to, " "),
           href: (linkMark.attrs.href as string) || "",
-          from: start,
-          to: end,
+          ...linkRange,
           isNew: false,
         },
       });
@@ -397,6 +344,11 @@ export function Editor({
   // Track the active note ID internally to identify transitions (starts null so initial note mounts cleanly)
   const currentNoteIdRef = useRef<string | null>(null);
   const noteSwitchGenerationRef = useRef(0);
+  const [installedDocument, setInstalledDocument] = useState<{ noteId: string; revision: number } | null>(null);
+  const publishInstalledDocument = useCallback((id: string) => {
+    currentNoteIdRef.current = id;
+    setInstalledDocument(previous => ({ noteId: id, revision: (previous?.revision ?? 0) + 1 }));
+  }, []);
 
   /**
    * Synchronously flushes any uncommitted editor changes to the memory cache, parent state, & SQLite.
@@ -1037,7 +989,7 @@ export function Editor({
           } finally {
             applyingDocumentRef.current = false;
           }
-          currentNoteIdRef.current = noteId;
+          publishInstalledDocument(noteId);
           loadReadOnly(noteId);
           lastSavedDocRef.current = editor.state.doc;
           isDirtyRef.current = false;
@@ -1117,7 +1069,7 @@ export function Editor({
                           if (newNoteId && (!editor.state.doc.eq(recoveryDoc) || isDirtyRef.current)) {
                             // User typed edits while recovery was in flight!
                             // Transfer ownership to newNoteId so edits persist to the replacement row
-                            currentNoteIdRef.current = newNoteId;
+                            publishInstalledDocument(newNoteId);
                             noteCache.delete(noteId);
                             clearActiveNoteSnapshot(noteId);
                             isDirtyRef.current = true;
@@ -1207,7 +1159,7 @@ export function Editor({
       }
       isHalfOpenAttemptRef.current = false;
     };
-  }, [noteId, editor, saveNow, loadReadOnly]);
+  }, [noteId, editor, saveNow, loadReadOnly, publishInstalledDocument]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -1391,38 +1343,26 @@ export function Editor({
       // In edit mode without Cmd key: preview the link in the popover
       if (editorRef.current && !editorRef.current.isDestroyed) {
         const view = editorRef.current.view;
-        let linkFrom = 0;
-        let linkTo = 0;
+        let pos: number;
         try {
-          const pos = view.posAtDOM(link, 0);
-          const $pos = view.state.doc.resolve(pos);
-          let start = pos;
-          let end = pos;
-          $pos.parent.forEach((child: any, offset: number) => {
-            if (child.marks.some((m: any) => m.type.name === "link" && m.attrs.href === href)) {
-              const nodeStart = $pos.start() + offset;
-              const nodeEnd = nodeStart + child.nodeSize;
-              if (nodeStart <= pos && nodeEnd >= pos) {
-                start = nodeStart;
-                end = nodeEnd;
-              }
-            }
-          });
-          linkFrom = start;
-          linkTo = end;
+          pos = view.posAtDOM(link, 0);
         } catch {
-          linkFrom = view.state.selection.from;
-          linkTo = view.state.selection.to;
+          return;
         }
+        const $pos = view.state.doc.resolve(pos);
+        const linkType = view.state.schema.marks.link;
+        const mark = linkType.isInSet($pos.nodeAfter?.marks ?? []);
+        if (mark?.attrs.href !== href) return;
+        const linkRange = getMarkRange($pos, linkType, mark.attrs);
+        if (!linkRange) return;
 
         setLinkPopover({
           isOpen: true,
           mode: "preview",
           data: {
-            text: link.textContent || "",
+            text: view.state.doc.textBetween(linkRange.from, linkRange.to, " "),
             href,
-            from: linkFrom,
-            to: linkTo,
+            ...linkRange,
             anchorEl: link,
             isNew: false,
           },
@@ -1464,7 +1404,7 @@ export function Editor({
         const live = editorRef.current;
         if (currentNoteIdRef.current !== sourceId || !live || live.isDestroyed) return true;
         if (JSON.stringify(live.getJSON()) !== content) return false;
-        currentNoteIdRef.current = targetId;
+        publishInstalledDocument(targetId);
         noteSwitchGenerationRef.current += 1;
         currentTitleRef.current = title;
         titleStore.setTitle(title);
@@ -1501,7 +1441,7 @@ export function Editor({
       registerEditorDiscard(null);
       registerEditorRecovery(null);
     };
-  }, [saveNow]);
+  }, [saveNow, publishInstalledDocument]);
 
   // Flush pending update on window blur / defocus
   useEffect(() => {
@@ -1663,7 +1603,9 @@ export function Editor({
       </div>
       <DocumentTickSlider scrollContainerRef={scrollContainerRef} />
       <div className="editor-status-footer">
-        <EditorCharCount editor={editor} noteId={noteId} />
+        {installedDocument?.noteId === noteId && (
+          <EditorCharCount key={installedDocument.revision} editor={editor} />
+        )}
         <ResourceUsageFooter />
       </div>
       {/* Bottom frosted glass blend scrim for scrolling text */}

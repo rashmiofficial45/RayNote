@@ -8,13 +8,13 @@ rayNote is a hyper-fast, distraction-free notes companion built with **Tauri v2 
 
 ## ✨ Highlights
 
-- 🚀 **~240ms cold start**, **<10ms hotkey toggle**, **~42MB idle RAM**
+- 🚀 **Quick access** through a floating window and global shortcuts
 - 📌 **Always-on-top NSPanel** at window level 1000 — above fullscreen Xcode, Chrome, Final Cut Pro
 - ⌨️ **Global hotkeys** `⌘⇧Space` / `⌘⇧N` to toggle from anywhere in macOS
 - 📝 **TipTap v3** rich-text editor with Slash commands, task lists, code highlighting (20+ languages)
 - 💾 **SQLite + FTS5** with WAL mode — sub-millisecond full-text search across all notes
 - 🎨 **6 accent themes**, 3 color modes (Dark / Light / System), 6 typography families
-- 🔒 **Zero data loss** triple-save architecture (300ms debounce + blur + unmount)
+- 🔒 **Autosave and recovery** for local notes
 
 ---
 
@@ -23,7 +23,7 @@ rayNote is a hyper-fast, distraction-free notes companion built with **Tauri v2 
 | Layer | Technologies |
 |---|---|
 | **Native Backend** | Rust 2021 · Tauri v2 · objc2 · tauri-nspanel |
-| **Database** | SQLite 3 (bundled) · rusqlite 0.31 · FTS5 |
+| **Database** | SQLite 3 (bundled) · rusqlite 0.41 · FTS5 |
 | **Frontend** | React 19 · TypeScript 6 · Vite 8 |
 | **Editor** | TipTap v3 · ProseMirror |
 | **Styling** | Tailwind CSS v4 · Vanilla CSS tokens |
@@ -41,7 +41,7 @@ Before running rayNote locally, ensure you have all of the following installed:
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 # Verify installation
-rustc --version   # rustc 1.78.0 or later
+rustc --version   # rustc 1.94 or later
 cargo --version
 ```
 
@@ -49,7 +49,7 @@ cargo --version
 ```bash
 # Install via nvm (recommended) or from https://nodejs.org
 nvm install --lts
-node --version   # v20 or later
+node --version   # v22.12 or later
 ```
 
 ### 3. pnpm
@@ -58,7 +58,7 @@ node --version   # v20 or later
 npm install -g pnpm
 
 # Verify installation
-pnpm --version   # v9 or later
+pnpm --version   # v12 for the release workflow
 ```
 
 ### 4. Tauri CLI v2
@@ -68,14 +68,10 @@ cargo install tauri-cli --version "^2"
 ```
 
 ### 5. macOS System Requirements
-- **macOS 10.15 Catalina or later** (Sonoma / Sequoia recommended)
-- **Xcode Command Line Tools:**
-  ```bash
-  xcode-select --install
-  ```
-- Apple Silicon (M1/M2/M3) or Intel Mac
 
-> **Note:** rayNote uses macOS-exclusive APIs (`NSPanel`, `NSWindowCollectionBehavior`, Objective-C runtime via `objc2`). **Windows and Linux are not supported.**
+- **Release architecture** is Apple Silicon (arm64).
+- **Tested configuration** is macOS 27.3 on Apple Silicon. The bundle declares macOS 11.0 as the Apple Silicon deployment minimum. Earlier macOS releases need separate runtime validation.
+- **Source builds** require Xcode Command Line Tools. Install them with `xcode-select --install`.
 
 ---
 
@@ -83,7 +79,7 @@ cargo install tauri-cli --version "^2"
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/your-username/rayNote.git
+git clone https://github.com/rashmiofficial45/rayNote.git
 cd rayNote
 ```
 
@@ -133,30 +129,32 @@ TAURI_DEV_HOST=<your-ip> pnpm tauri dev
 
 ---
 
-### Production Build (`build`)
+### Local macOS Build
 
-Fully optimized binary with LTO, stripped debug symbols, and bundled `.dmg`/`.app`.
+Build the optimized Apple Silicon application and a fresh local disk image. The disk image builder requires `dmgbuild`.
 
 ```bash
-pnpm tauri build
+pnpm tauri build --target aarch64-apple-darwin
 ```
 
 | Property | Value |
 |---|---|
 | Frontend | Vite production build into `dist/` |
 | Rust build profile | `release` (LTO · codegen-units=1 · opt-level=3 · stripped) |
-| Output artifacts | `src-tauri/target/release/bundle/` |
+| Output artifacts | `src-tauri/target/aarch64-apple-darwin/release/bundle/` |
 | Bundle targets | `.dmg` and `.app` (macOS) |
 | Binary size | ~10–15 MB (optimized) |
 
 **Output locations after build:**
 ```
-src-tauri/target/release/bundle/
+src-tauri/target/aarch64-apple-darwin/release/bundle/
 ├── dmg/
-│   └── rayNote_0.1.0_aarch64.dmg   # Distributable disk image
+│   └── rayNote_0.1.0_aarch64.dmg   # Local test disk image
 └── macos/
-    └── rayNote.app                 # App bundle (drag to /Applications)
+    └── rayNote.app                 # App bundle
 ```
+
+Build just the app bundle with `pnpm exec tauri build --target aarch64-apple-darwin --bundles app`. Both build paths leave the installed app alone. For public downloads and in-app updates, use the [release workflow](#public-releases-and-updates).
 
 To build only the frontend (no Tauri bundle):
 ```bash
@@ -187,23 +185,52 @@ RUST_LOG=raynote=debug pnpm tauri dev
 
 ---
 
-### Build for a Specific Target Architecture
+### Public Releases and Updates
+
+The free release uses ad hoc macOS code signing for Apple Silicon and a separate Tauri signature for in-app updates. It runs on GitHub's standard public runners and requires no Apple Developer membership. The [release workflow](.github/workflows/release.yml) verifies the DMG, the `rayNote.app.tar.gz` archive and its `.sig`, `latest.json`, and `SHA256SUMS` before making the release public. [GitHub Releases](https://github.com/rashmiofficial45/rayNote/releases) · [GitHub runner pricing](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)
+
+**One-time setup**
+
+1. Reuse the existing Tauri updater key pair. Installed builds trust the public key embedded when they were built. If a production key has never been created, generate it once with `pnpm exec tauri signer generate -w /secure/private/path/raynote-updater.key`. Store the private key, its password, and a backup in a credential vault.
+2. In **GitHub → Settings → Secrets and variables → Actions**, set the secret `TAURI_SIGNING_PRIVATE_KEY` to the private key file contents and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password, if set. The workflow can also read these settings from a `release` environment restricted to release tags. Set the Actions **variable** `RAYNOTE_UPDATER_PUBLIC_KEY` to the matching `.pub` file contents. With the GitHub CLI, run:
+
+   ```bash
+   gh variable set RAYNOTE_UPDATER_PUBLIC_KEY --repo rashmiofficial45/RayNote < ~/.tauri/raynote.key.pub
+   ```
+
+   A build shipped with a different updater key will reject releases signed by the new key. Keep one production key pair across releases. If the previous key is unavailable, users of those builds need a manual installer to switch keys.
+
+**Publish a version**
+
+Set the next version in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`. Refresh the Cargo lockfile with `cargo check --manifest-path src-tauri/Cargo.toml`, verify the change, and commit it to `main`. Use an annotated tag so its message becomes the release notes on GitHub and in the app. Pushing the tag initiates public publication.
 
 ```bash
-# Apple Silicon (ARM64)
-pnpm tauri build --target aarch64-apple-darwin
-
-# Intel Mac (x86_64)
-pnpm tauri build --target x86_64-apple-darwin
-
-# Universal Binary (both architectures — works on all Macs)
-pnpm tauri build --target universal-apple-darwin
+git push origin main
+git tag -a v0.1.0 -m "rayNote 0.1.0" -m "Describe what changed for users."
+git push origin refs/tags/v0.1.0
 ```
 
-> **Universal Binary** requires both Rust targets to be installed:
-> ```bash
-> rustup target add aarch64-apple-darwin x86_64-apple-darwin
-> ```
+If asset verification leaves an incomplete draft, inspect and remove that unpublished draft before rerunning the failed job. Published releases remain immutable in this workflow.
+
+**Release checklist for coding agents**
+
+1. Confirm the intended version and approval to publish. Review the diff for secrets, confirm that the configured public key still matches the production key, and run the regression suites.
+2. Push the reviewed commit and matching annotated tag. Watch the **Publish rayNote for macOS** workflow through the publish job. If any check fails, stop and report it. The workflow publishes the DMG, update archive, signature, manifest, and checksums as one release. A failed run must never be worked around by uploading an unverified asset.
+3. Download the public assets and check `SHA256SUMS`. Confirm that `latest.json` names the new version and points to its Apple Silicon archive. Use a separate macOS account or another Apple Silicon Mac for the upgrade test and keep personal note data out of that account.
+
+**Install and approve on macOS**
+
+Download the Apple Silicon DMG from the official release. Optionally compare `shasum -a 256 rayNote_0.1.0_aarch64.dmg` with that release's `SHA256SUMS`. Open the image, drag rayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
+
+Existing users need the first updater-enabled DMG once. After that, the app checks shortly after opening and every six hours while running. **Settings → About → Software Updates** shows release notes, download progress, and **Update & Restart**. The app verifies the HTTPS download and saves pending edits before restarting.
+
+**Verify a public upgrade**
+
+After the first approved release, install its downloaded DMG on an Apple Silicon test Mac or test account. Create a disposable note and change a preference, then publish a second approved version with the same key. Reopen the older app and wait for its automatic update notice. In **Settings → About**, open the release notes and choose **Update & Restart**. Confirm that the new version opens, the existing note and an edit made just before the update survive, and the preference persists. Record any additional macOS approval prompt during the restart or next normal launch. Draft releases cannot serve unauthenticated update clients.
+
+**Optional notarized mode**
+
+Set the `release` environment variable `RAYNOTE_RELEASE_MODE` to `notarized` only if you later have a Developer ID Application certificate and App Store Connect notarization credentials. Add secrets `APPLE_CERTIFICATE` (base64 PKCS#12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY`, `APPLE_API_ISSUER`, and `APPLE_API_KEY_P8_B64` (base64 API private key). The workflow then also requires Hardened Runtime, notarization, stapling, and Gatekeeper verification. Keep the same Tauri key pair in either mode.
 
 ---
 

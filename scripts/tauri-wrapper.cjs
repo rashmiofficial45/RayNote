@@ -1,102 +1,75 @@
 #!/usr/bin/env node
 
-/**
- * tauri-wrapper.cjs
- * Wraps @tauri-apps/cli to ensure macOS DMG bundles are created with the
- * high-DPI Retina custom onboarding layout using dmgbuild, bypassing AppleScript Finder limitations.
- */
-
 const { spawnSync } = require('child_process');
+const { mkdtempSync, rmSync, writeFileSync } = require('fs');
+const { tmpdir } = require('os');
 const path = require('path');
-const fs = require('fs');
 
 const rootDir = path.resolve(__dirname, '..');
+const cli = path.join(rootDir, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 const args = process.argv.slice(2);
+const options = { cwd: rootDir, stdio: 'inherit', env: process.env };
 
-const isBuild = args[0] === 'build';
-
-if (!isBuild) {
-  // Pass-through directly to Tauri CLI
-  const tauriCliBin = path.join(rootDir, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
-  const res = spawnSync(process.execPath, [tauriCliBin, ...args], {
-    cwd: rootDir,
-    stdio: 'inherit',
-    env: process.env,
-  });
-  process.exit(res.status ?? 0);
+function run(binary, argv) {
+  const result = spawnSync(binary, argv, options);
+  if (result.error) console.error(result.error.message);
+  return result.status ?? 1;
 }
 
-// It's a `build` command!
-let target = null;
-let bundlesArgIndex = -1;
-let bundlesValue = null;
+function main() {
+  if (args[0] !== 'build') return run(process.execPath, [cli, ...args]);
 
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--target' && i + 1 < args.length) {
-    target = args[i + 1];
-  } else if (args[i].startsWith('--target=')) {
-    target = args[i].split('=')[1];
+  const runnerArguments = args.indexOf('--');
+  const end = runnerArguments === -1 ? args.length : runnerArguments;
+  if (args.slice(1, end).some(arg => arg === '--no-bundle' || arg === '--help' || arg === '-h')) {
+    return run(process.execPath, [cli, ...args]);
   }
-
-  if (args[i] === '--bundles' && i + 1 < args.length) {
-    bundlesArgIndex = i;
-    bundlesValue = args[i + 1];
-  } else if (args[i].startsWith('--bundles=')) {
-    bundlesArgIndex = i;
-    bundlesValue = args[i].split('=')[1];
+  const tauriArgs = [];
+  let target;
+  let isDebug = false;
+  let wantsDmg = true;
+  let hasBundleOption = false;
+  for (let i = 0; i < end; i++) {
+    const arg = args[i];
+    const [option, inlineValue] = arg.split('=', 2);
+    if (option === '--bundles' || option === '-b') {
+      hasBundleOption = true;
+      const values = inlineValue === undefined ? [] : [inlineValue];
+      while (i + 1 < end && /^(?:app|dmg|ios)(?:,(?:app|dmg|ios))*$/.test(args[i + 1])) {
+        values.push(args[++i]);
+      }
+      const bundles = values.flatMap(value => value.split(','));
+      wantsDmg = bundles.includes('dmg');
+      if (wantsDmg) {
+        const adjusted = [...new Set(bundles.map(bundle => bundle === 'dmg' ? 'app' : bundle))].join(',');
+        tauriArgs.push(...(inlineValue === undefined ? [option, adjusted] : [`${option}=${adjusted}`]));
+      } else {
+        tauriArgs.push(arg, ...values.slice(inlineValue === undefined ? 0 : 1));
+      }
+    } else {
+      tauriArgs.push(arg);
+      if (option === '--target' || option === '-t') target = inlineValue ?? args[i + 1];
+      if (arg === '--debug' || arg === '-d') isDebug = true;
+    }
   }
-}
+  if (!hasBundleOption) tauriArgs.push('--bundles', 'app');
+  tauriArgs.push(...args.slice(end));
+  if (!wantsDmg) return run(process.execPath, [cli, ...tauriArgs]);
 
-const hasNoBundle = args.includes('--no-bundle');
-const isDebug = args.includes('--debug');
+  const workDir = mkdtempSync(path.join(tmpdir(), 'raynote-build-'));
+  try {
+    const marker = path.join(workDir, 'started');
+    writeFileSync(marker, '');
+    const buildStatus = run(process.execPath, [cli, ...tauriArgs]);
+    if (buildStatus !== 0) return buildStatus;
 
-const wantsDmg = !hasNoBundle && (!bundlesValue || bundlesValue.includes('dmg'));
-
-// Force Tauri to ONLY build 'app' bundle so it never runs its legacy create-dmg script
-const tauriArgs = [...args];
-if (hasNoBundle) {
-  // Do not append --bundles app if --no-bundle is requested
-} else if (bundlesArgIndex !== -1) {
-  const list = bundlesValue.split(',').filter(b => b !== 'dmg');
-  if (wantsDmg && !list.includes('app')) list.push('app');
-  if (args[bundlesArgIndex].startsWith('--bundles=')) {
-    tauriArgs[bundlesArgIndex] = `--bundles=${list.join(',')}`;
-  } else {
-    tauriArgs[bundlesArgIndex + 1] = list.join(',');
-  }
-} else {
-  // Keep the existing default: native app first, custom DMG afterwards.
-  tauriArgs.push('--bundles', 'app');
-}
-
-const tauriCliBin = path.join(rootDir, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
-console.log(`\n🚀 [rayNote Build Hook] Running Tauri build (${tauriArgs.join(' ')})...`);
-
-const buildRes = spawnSync(process.execPath, [tauriCliBin, ...tauriArgs], {
-  cwd: rootDir,
-  stdio: 'inherit',
-  env: process.env,
-});
-
-if (buildRes.status !== 0) {
-  process.exit(buildRes.status ?? 1);
-}
-
-if (wantsDmg) {
-  console.log('\n🎨 [rayNote Build Hook] Generating stylized high-DPI Retina DMG with custom onboarding window...');
-  const packageDmgScript = path.join(rootDir, 'scripts', 'package-dmg.sh');
-  const dmgArgs = [];
-  if (target) dmgArgs.push('--target', target);
-  if (isDebug) dmgArgs.push('--debug');
-  
-  const dmgRes = spawnSync('bash', [packageDmgScript, ...dmgArgs], {
-    cwd: rootDir,
-    stdio: 'inherit',
-    env: process.env,
-  });
-
-  if (dmgRes.status !== 0) {
-    console.error('❌ Failed to package stylized DMG.');
-    process.exit(dmgRes.status ?? 1);
+    const dmgArgs = ['--built-after', marker];
+    if (target) dmgArgs.push('--target', target);
+    if (isDebug) dmgArgs.push('--debug');
+    return run('bash', [path.join(rootDir, 'scripts', 'package-dmg.sh'), ...dmgArgs]);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
 }
+
+process.exitCode = main();

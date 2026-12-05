@@ -6,7 +6,7 @@ import type { Editor as TiptapEditor } from '@tiptap/core';
 import { Editor } from '../Editor';
 import { noteCache } from '../../lib/noteCache';
 import { invoke } from '@tauri-apps/api/core';
-import { discardEditorNote } from '../../lib/db';
+import { discardEditorNote, handoffEditorRecovery } from '../../lib/db';
 import { readActiveNoteSnapshot } from '../../lib/storage';
 import { preloadLanguagesForContent } from '../extensions';
 vi.mock('../extensions', async importOriginal => {
@@ -30,6 +30,86 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); });
 describe('Asynchronous editor document guards', () => {
+  it('publishes the first character count when a cold note opens', async () => {
+    let resolveNote!: (note: unknown) => void;
+    vi.mocked(invoke).mockImplementation(command => command === 'get_note'
+      ? new Promise(resolve => { resolveNote = resolve; })
+      : Promise.resolve(undefined));
+
+    await render('note-a');
+    expect(host.querySelector('.editor-char-count')).toBeNull();
+
+    await act(async () => {
+      resolveNote({ id: 'note-a', content: doc('Ready to type'), updated_at: '2026-01-01' });
+    });
+    expect(editor.getText()).toBe('Ready to type');
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe('13 characters');
+  });
+
+  it('only shows the selected note’s count while switching between short and long notes', async () => {
+    const short = 'Short';
+    const long = 'x'.repeat(200_598);
+    const textById = { 'note-a': short, 'note-b': long };
+    for (const [id, text] of Object.entries(textById)) {
+      noteCache.set(id, doc(text), '2026-01-01', id);
+    }
+    vi.mocked(invoke).mockImplementation((command, args) => {
+      const id = (args as { id: keyof typeof textById } | undefined)?.id;
+      return Promise.resolve(command === 'get_note' && id
+        ? { id, content: doc(textById[id]), updated_at: '2026-01-01' }
+        : undefined);
+    });
+
+    await render('note-a');
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe('5 characters');
+
+    let finishLanguages!: () => void;
+    vi.mocked(preloadLanguagesForContent).mockImplementationOnce(() => new Promise<void>(resolve => {
+      finishLanguages = resolve;
+    }));
+    await render('note-b');
+    expect(editor.getText()).toBe(short);
+    expect(host.querySelector('.editor-char-count')).toBeNull();
+
+    await act(async () => finishLanguages());
+    expect(editor.state.doc.textContent.length).toBe(long.length);
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe(`${long.length.toLocaleString()} characters`);
+
+    await render('note-a');
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe('5 characters');
+  });
+
+  it('updates the count when SQLite replaces cached content for the same note', async () => {
+    let resolveNote!: (note: unknown) => void;
+    vi.mocked(invoke).mockImplementation(command => command === 'get_note'
+      ? new Promise(resolve => { resolveNote = resolve; })
+      : Promise.resolve(undefined));
+    noteCache.set('note-a', doc('Cached'), '2026-01-01', 'Cached');
+
+    await render('note-a');
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe('6 characters');
+
+    await act(async () => {
+      resolveNote({ id: 'note-a', content: doc('New database content'), updated_at: '2026-01-02' });
+    });
+    expect(editor.getText()).toBe('New database content');
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe('20 characters');
+  });
+
+  it('keeps the character count when recovery transfers a live document to another note ID', async () => {
+    noteCache.set('note-a', doc('Live content'), '2026-01-01', 'Live content');
+    vi.mocked(invoke).mockImplementation(command => Promise.resolve(command === 'get_note'
+      ? { id: 'note-a', content: doc('Live content'), updated_at: '2026-01-01' }
+      : undefined));
+    await render('note-a');
+    const liveDocument = editor.state.doc;
+
+    act(() => expect(handoffEditorRecovery('note-a', 'recovered', JSON.stringify(editor.getJSON()), 'Recovered')).toBe(true));
+    await render('recovered');
+    expect(editor.state.doc).toBe(liveDocument);
+    expect(host.querySelector('.editor-char-count')?.textContent).toBe('12 characters');
+  });
+
   it('focuses a cold note as soon as it is ready and restores the current caret on refocus', async () => {
     let resolve!: (note: unknown) => void;
     vi.mocked(invoke).mockImplementation(command => command === 'get_note' ? new Promise(r => { resolve = r; }) : Promise.resolve(undefined));

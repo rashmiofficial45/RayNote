@@ -10,8 +10,8 @@ describe('Exit flush failure acknowledgment', () => {
     registerEditorFlush(() => Promise.reject(new Error('Disk full')));
     await registerExitFlushHandler();
     const handler = vi.mocked(listen).mock.calls.find(([name]) => name === 'app-will-exit')![1];
-    await Promise.resolve(handler({ event: 'app-will-exit', id: 1, payload: undefined })).catch(() => {});
+    await Promise.resolve(handler({ event: 'app-will-exit', id: 1, payload: 7 }));
     const acknowledgments = vi.mocked(invoke).mock.calls.filter(([name]) => name === 'flush_done');
-    expect(acknowledgments.every(([, args]: any) => args?.ok === false)).toBe(true);
+    expect(acknowledgments).toEqual([['flush_done', { attempt: 7, ok: false }]]);
   });
 });

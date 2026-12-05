@@ -155,14 +155,16 @@ fn audit_deeplink_identity_validation() {
 }
 #[test]
 fn audit_exit_requires_positive_flush_confirmation() {
-    begin_exit_flush();
-    assert!(!wait_for_flush_done(std::time::Duration::from_millis(1)));
-    flush_done(Some(false));
-    assert!(!wait_for_flush_done(std::time::Duration::ZERO));
-    begin_exit_flush();
-    flush_done(Some(true));
-    assert!(wait_for_flush_done(std::time::Duration::ZERO));
-    begin_exit_flush();
+    let first = begin_exit_flush();
+    assert!(!wait_for_flush_done(first, std::time::Duration::from_millis(1)));
+    record_flush_done(first, false);
+    assert!(!wait_for_flush_done(first, std::time::Duration::ZERO));
+
+    let second = begin_exit_flush();
+    record_flush_done(first, true);
+    assert!(!wait_for_flush_done(second, std::time::Duration::ZERO));
+    record_flush_done(second, true);
+    assert!(wait_for_flush_done(second, std::time::Duration::ZERO));
 }
 
 #[test]

@@ -572,6 +572,18 @@ html, body, #root {
   border-bottom-right-radius: 28px;
 }
 
+/* Keep the scroll-through effect above the footer while shielding its readouts. */
+.editor-wrapper:not(:has(> .bottom-toolbar-corner-container.is-menu-open)) > .app-bottom-blend {
+  --status-edge-tint: max(94%, var(--window-edge-tint));
+  background: linear-gradient(
+    to top,
+    rgba(var(--app-bg-rgb), var(--status-edge-tint)) 0 34px,
+    rgba(var(--app-bg-rgb), calc(var(--status-edge-tint) * 0.68)) 48px,
+    rgba(var(--app-bg-rgb), calc(var(--status-edge-tint) * 0.26)) 67px,
+    rgba(var(--app-bg-rgb), 0) 92px
+  );
+}
+
 /* Block all text selection on double-click */
 .title-bar,
 .title-bar * {
@@ -4230,6 +4242,31 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 .settings-row-desc {
   color: var(--text-muted);
   @apply text-xs leading-snug;
+  overflow-wrap: anywhere;
+}
+
+.settings-update-progress,
+.settings-update-notes {
+  @apply mx-3.5 mb-3 text-xs;
+  color: var(--text-muted);
+}
+
+.settings-update-progress {
+  @apply flex items-center gap-2 tabular-nums;
+}
+
+.settings-update-progress progress {
+  @apply min-w-0 flex-1;
+  accent-color: var(--color-accent);
+}
+
+.settings-update-notes summary {
+  @apply cursor-pointer font-semibold;
+  color: var(--text-primary);
+}
+
+.settings-update-notes p {
+  @apply mt-2 whitespace-pre-wrap leading-relaxed;
   overflow-wrap: anywhere;
 }
 

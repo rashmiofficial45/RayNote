@@ -24,3 +24,12 @@ dist-ssr
 *.sln
 *.sw?
 src-tauri/target
+
+# Local release credentials
+.env
+.env.*
+!.env.example
+*.key
+*.p8
+*.p12
+*.pfx

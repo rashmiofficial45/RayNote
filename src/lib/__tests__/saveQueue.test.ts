@@ -146,7 +146,7 @@ describe("Frontend saveQueue FIFO Order & Resilience", () => {
   it("flushes editor pending debounce before awaiting flushSaveQueue during app exit", async () => {
     const eventOrder: string[] = [];
     const mockInvoke = vi.mocked(invoke);
-    let exitListener: (() => Promise<void>) | null = null;
+    let exitListener: ((event: { payload: number }) => Promise<void>) | null = null;
 
     const { listen } = await import("@tauri-apps/api/event");
     vi.mocked(listen).mockImplementation(async (eventName: string, handler: any) => {
@@ -160,7 +160,7 @@ describe("Frontend saveQueue FIFO Order & Resilience", () => {
       if (cmd === "update_note") {
         eventOrder.push(`invoke:update_note:${args.title}`);
       } else if (cmd === "flush_done") {
-        eventOrder.push("invoke:flush_done");
+        eventOrder.push(`invoke:flush_done:${args.attempt}:${args.ok}`);
       }
       return undefined;
     });
@@ -175,17 +175,20 @@ describe("Frontend saveQueue FIFO Order & Resilience", () => {
 
     registerExitFlushHandler(() => {
       eventOrder.push("title:flushPendingTitle");
+    }, () => {
+      eventOrder.push("editor:lockInput");
     });
 
     expect(exitListener).not.toBeNull();
     // Simulate Rust emitting "app-will-exit"
-    await exitListener!();
+    await exitListener!({ payload: 7 });
 
     expect(eventOrder).toEqual([
+      "editor:lockInput",
       "editor:flushNow",
       "title:flushPendingTitle",
       "invoke:update_note:Uncommitted Editor Title",
-      "invoke:flush_done",
+      "invoke:flush_done:7:true",
     ]);
 
     // Cleanup

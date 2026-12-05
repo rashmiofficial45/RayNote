@@ -32,6 +32,11 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": ""
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["app"],
@@ -43,7 +48,8 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "10.15",
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-",
       "infoPlist": "Info.plist",
       "dmg": {
         "background": "icons/dmg-background.png",
