@@ -20,6 +20,7 @@ describe("Software Updates", () => {
   });
 
   beforeEach(() => {
+    localStorage.removeItem("raynote-dismissed-update-version");
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -95,9 +96,8 @@ describe("Software Updates", () => {
     vi.mocked(invoke).mockImplementation(async command =>
       command === "get_app_update_state" ? { status: { kind: "idle" } } as never : undefined as never,
     );
-    const showNotice = vi.fn();
     function Notifications() {
-      useUpdateNotifications(true, showNotice);
+      useUpdateNotifications(true);
       return null;
     }
 
@@ -110,5 +110,37 @@ describe("Software Updates", () => {
     expect(checkCount()).toBe(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000); });
     expect(checkCount()).toBe(2);
+  });
+
+  it("keeps the indicator after Later and shows the banner for a new version", async () => {
+    let version = "0.1.2";
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "get_app_update_state" ? { status: { kind: "available", version } } as never : undefined as never,
+    );
+    function Notifications() {
+      const update = useUpdateNotifications(true);
+      return <button onClick={update.dismiss}>{update.showBanner ? `Banner ${update.version}` : `Indicator ${update.version}`}</button>;
+    }
+
+    await act(async () => root.render(<Notifications key="first" />));
+    expect(host.textContent).toBe("Banner 0.1.2");
+    await act(async () => host.querySelector("button")?.click());
+    expect(host.textContent).toBe("Indicator 0.1.2");
+    await act(async () => root.render(<Notifications key="reopened" />));
+    expect(host.textContent).toBe("Indicator 0.1.2");
+    version = "0.1.3";
+    await act(async () => root.render(<Notifications key="next" />));
+    expect(host.textContent).toBe("Banner 0.1.3");
+  });
+
+  it("supports a ready-to-restart preview without invoking the updater", async () => {
+    const simulateRestart = vi.fn();
+    await act(async () => root.render(
+      <SoftwareUpdates status={{ kind: "ready", version: "0.1.2" }} onUpdate={simulateRestart} />,
+    ));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("has been verified");
+    await act(async () => host.querySelector("button")?.click());
+    expect(simulateRestart).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

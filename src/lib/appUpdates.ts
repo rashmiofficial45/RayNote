@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./storage";
 
 export type UpdateStatus =
   | { kind: "unavailable" | "idle" | "checking" | "current" }
@@ -15,6 +16,8 @@ type UpdateSnapshot = {
 };
 
 const UPDATE_STATUS_EVENT = "app-update-state";
+export const SHOW_SOFTWARE_UPDATES_EVENT = "show-software-updates";
+const DISMISSED_UPDATE_KEY = "raynote-dismissed-update-version";
 const FIRST_CHECK_DELAY = 10_000;
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const UNAVAILABLE: UpdateSnapshot = {
@@ -63,11 +66,11 @@ export function installAppUpdate() {
   return invoke("install_app_update");
 }
 
-export function useUpdateNotifications(started: boolean, showNotice: (message: string) => void) {
+export function useUpdateNotifications(started: boolean) {
   const snapshot = useAppUpdateState(started);
   const status = snapshot?.status;
-  const availableVersion = status?.kind === "available" ? status.version : null;
-  const announcedVersion = useRef<string | null>(null);
+  const [version, setVersion] = useState<string | null>(null);
+  const [dismissedVersion, setDismissedVersion] = useState(() => safeLocalStorageGetItem(DISMISSED_UPDATE_KEY));
   const shouldCheck = started && status !== undefined && status.kind !== "unavailable";
 
   useEffect(() => {
@@ -85,14 +88,16 @@ export function useUpdateNotifications(started: boolean, showNotice: (message: s
   }, [shouldCheck]);
 
   useEffect(() => {
-    if (!availableVersion || announcedVersion.current === availableVersion) return;
-    const announce = () => {
-      if (!document.hasFocus() || announcedVersion.current === availableVersion) return;
-      announcedVersion.current = availableVersion;
-      showNotice(`rayNote ${availableVersion} is available in Settings → About`);
-    };
-    announce();
-    window.addEventListener("focus", announce);
-    return () => window.removeEventListener("focus", announce);
-  }, [availableVersion, showNotice]);
+    if (status?.kind === "available") setVersion(status.version);
+    if (status?.kind === "current" || status?.kind === "unavailable") setVersion(null);
+  }, [status]);
+
+  function dismiss() {
+    if (!version) return;
+    setDismissedVersion(version);
+    safeLocalStorageSetItem(DISMISSED_UPDATE_KEY, version);
+  }
+
+  const updating = status?.kind === "downloading" || status?.kind === "verifying" || status?.kind === "installing";
+  return { version, showBanner: Boolean(version && dismissedVersion !== version && !updating), dismiss };
 }

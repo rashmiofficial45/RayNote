@@ -87,6 +87,7 @@ import {
 import { initTheme } from "./lib/theme";
 import { useRevealWindow } from "./lib/useRevealWindow";
 import { useUpdateNotifications } from "./lib/appUpdates";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { registerEditorFlushHandler } from "./lib/editorFlush";
 import { registerClearAllNotesHandler } from "./lib/noteDeletion";
 import { noteCache } from "./lib/noteCache";
@@ -476,7 +477,10 @@ function App() {
       setToast(null);
     }, 1900);
   }, []);
-  useUpdateNotifications(firstViewReady || initialViewReady.current, showToast);
+  const updateNotice = useUpdateNotifications(firstViewReady || initialViewReady.current);
+  const viewSoftwareUpdate = () => {
+    void openSettingsWindow("updates").then(updateNotice.dismiss).catch(() => showToast("Could not open Software Updates."));
+  };
 
   const handleSwitchFailed = useCallback(
     (failedId: string, err: unknown) => {
@@ -2283,6 +2287,9 @@ function App() {
       )}
 
       <TitleBar
+        updateIndicator={updateNotice.version && !updateNotice.showBanner
+          ? { version: updateNotice.version, onView: viewSoftwareUpdate }
+          : undefined}
         isFullscreen={isFullscreen}
         readOnly={activeNoteId !== null && readOnlyNoteId === activeNoteId}
         onToggleFullscreen={toggleFullscreen}
@@ -2360,6 +2367,10 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {updateNotice.version && updateNotice.showBanner && !visiblePanel && !hasBlockingDialog && !moveToTrash && (
+        <UpdateBanner version={updateNotice.version} onView={viewSoftwareUpdate} onLater={updateNotice.dismiss} />
       )}
 
       <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">

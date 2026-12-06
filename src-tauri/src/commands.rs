@@ -742,24 +742,35 @@ pub fn get_drag_diagnostics(window: tauri::WebviewWindow) -> Result<serde_json::
 }
 
 #[tauri::command]
-pub fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
+pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> Result<(), String> {
     use tauri::Manager;
     use std::sync::atomic::Ordering;
 
     let ready = app.state::<crate::SettingsWindowReady>();
+    let updates_requested = section.as_deref() == Some("updates");
     if let Some(win) = app.get_webview_window("settings") {
+        if updates_requested {
+            ready.updates_requested.store(true, Ordering::Release);
+        }
         // A second request during startup must not expose the empty webview.
-        if ready.0.load(Ordering::Acquire) {
+        if ready.ready.load(Ordering::Acquire) {
+            show_requested_software_updates(&win);
             show_settings_window(&win);
         }
         return Ok(());
     }
 
-    ready.0.store(false, Ordering::Release);
+    ready.ready.store(false, Ordering::Release);
+    ready.updates_requested.store(false, Ordering::Release);
+    let route = if updates_requested {
+        "index.html?window=settings&section=updates"
+    } else {
+        "index.html?window=settings"
+    };
     let settings_window = tauri::WebviewWindowBuilder::new(
         &app,
         "settings",
-        tauri::WebviewUrl::App("index.html?window=settings".into()),
+        tauri::WebviewUrl::App(route.into()),
     )
     .title("rayNote Settings")
     .visible(false)
@@ -780,6 +791,15 @@ pub fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+pub(crate) fn show_requested_software_updates(window: &tauri::WebviewWindow) {
+    use std::sync::atomic::Ordering;
+    use tauri::{Emitter, Manager};
+
+    if window.state::<crate::SettingsWindowReady>().updates_requested.swap(false, Ordering::AcqRel) {
+        let _ = window.emit("show-software-updates", ());
+    }
 }
 
 pub(crate) fn show_settings_window(settings_window: &tauri::WebviewWindow) {
@@ -1418,7 +1438,7 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
                             }
                         }
                         "settings" => {
-                            let _ = crate::commands::open_settings_window(app_handle.clone());
+                            let _ = crate::commands::open_settings_window(app_handle.clone(), None);
                         }
                         "quit" => {
                             app_handle.exit(0);

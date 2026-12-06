@@ -16,10 +16,19 @@ const isSettings =
   window.location.hash.includes("settings");
 
 const SettingsApp = React.lazy(() => import("./SettingsApp"));
+const UpdatePreview = import.meta.env.DEV
+  ? React.lazy(() => import("./dev/UpdatePreview"))
+  : null;
+const isUpdatePreview = import.meta.env.DEV &&
+  new URLSearchParams(window.location.search).get("preview") === "updates";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {isSettings ? (
+    {isUpdatePreview && UpdatePreview ? (
+      <React.Suspense fallback={null}>
+        <UpdatePreview />
+      </React.Suspense>
+    ) : isSettings ? (
       <React.Suspense fallback={null}>
         <SettingsApp />
       </React.Suspense>

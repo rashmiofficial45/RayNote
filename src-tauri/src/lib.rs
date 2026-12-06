@@ -18,7 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct MainWindowReady(AtomicBool);
 
 #[derive(Default)]
-struct SettingsWindowReady(AtomicBool);
+struct SettingsWindowReady {
+    ready: AtomicBool,
+    updates_requested: AtomicBool,
+}
 
 #[cfg(target_os = "macos")]
 use tauri::Emitter;
@@ -490,7 +493,9 @@ fn reveal_ready_window(window: tauri::WebviewWindow) {
             }
         }
         "settings" => {
-            if !window.state::<SettingsWindowReady>().0.swap(true, Ordering::AcqRel) {
+            let settings = window.state::<SettingsWindowReady>();
+            if !settings.ready.swap(true, Ordering::AcqRel) {
+                commands::show_requested_software_updates(&window);
                 commands::show_settings_window(&window);
             }
         }

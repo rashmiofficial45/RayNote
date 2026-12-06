@@ -94,6 +94,30 @@ describe('Cross-window preference controls', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('opens Software Updates when Settings is launched from the update banner', async () => {
+    localStorage.setItem('notefast_settings_active_pane', 'commands');
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, '', '?window=settings&section=updates');
+    try {
+      await act(async () => root.render(<SettingsApp />));
+      expect(host.querySelector('.settings-sidebar-item[aria-current="page"]')?.textContent).toContain('About');
+      expect(host.querySelector('#software-updates')).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, '', originalUrl);
+    }
+  });
+
+  it('opens Software Updates from another pane in an existing Settings window', async () => {
+    localStorage.setItem('notefast_settings_active_pane', 'commands');
+    await act(async () => root.render(<SettingsApp />));
+    expect(host.querySelector('#software-updates')).toBeNull();
+    const [event, showUpdates] = vi.mocked(listen).mock.calls.find(([name]) => name === 'show-software-updates')!;
+    await act(async () => showUpdates({ event, id: 1, payload: undefined }));
+    expect(host.querySelector('.settings-sidebar-item[aria-current="page"]')?.textContent).toContain('About');
+    expect(host.querySelector('#software-updates')).toBeTruthy();
+  });
+
   it('shows, saves, and syncs windowed and full screen zoom independently', async () => {
     localStorage.setItem(ZOOM_KEYS.windowed, '1.4');
     localStorage.setItem(ZOOM_KEYS.fullscreen, '1.8');

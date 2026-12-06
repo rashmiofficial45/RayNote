@@ -330,8 +330,8 @@ export async function quitApp(): Promise<void> {
 /**
  * Spawns or focuses the dedicated secondary Settings window (`SettingsApp.tsx`).
  */
-export async function openSettingsWindow(): Promise<void> {
-  return invoke("open_settings_window");
+export async function openSettingsWindow(section?: "updates"): Promise<void> {
+  return section ? invoke("open_settings_window", { section }) : invoke("open_settings_window");
 }
 
 /**

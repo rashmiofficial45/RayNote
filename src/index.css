@@ -3437,7 +3437,149 @@ body:has(.command-overlay) .format-corner-btn {
   cursor: default;
 }
 
-/* ── HUD Toast Notification (iOS 26 Liquid Pill) ───────── */
+/* ── Software update banner ─────────────────────────── */
+.app-update-banner {
+  --update-glass-opacity: calc(92% - var(--app-glass-clarity, 0%) * 0.16);
+  --update-glass-base: rgb(var(--glass-surface-rgb) / var(--update-glass-opacity));
+  --update-tint: color-mix(in srgb, var(--color-accent) 14%, var(--update-glass-base));
+  position: relative;
+  z-index: 16;
+  width: min(540px, calc(100% - 24px));
+  flex-shrink: 0;
+  align-self: center;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  margin-block: 54px 4px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--glass-panel-border) 70%, var(--border-primary));
+  border-radius: var(--glass-radius-panel);
+  background: linear-gradient(105deg, var(--color-accent-subtle), var(--surface-glass-elevated) 74%);
+  box-shadow: var(--glass-rim), 0 5px 16px rgb(0 0 0 / 14%);
+  color: var(--text-primary-base);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .app-update-banner {
+    background: radial-gradient(ellipse at 22% 0%, var(--glass-surface-highlight), transparent 70%),
+      linear-gradient(112deg, var(--update-tint), var(--update-glass-base) 74%);
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    backdrop-filter: blur(18px) saturate(145%);
+  }
+}
+
+.app-shell:has(> .app-update-banner) .tiptap { padding-top: 14px; }
+
+.app-update-icon,
+.settings-update-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+}
+
+.app-update-copy {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 1.23;
+}
+
+.app-update-copy strong { font-weight: 650; }
+.app-update-copy span {
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-actions { display: flex; align-items: center; gap: 2px; }
+.app-update-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 34px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.app-update-later { color: var(--text-secondary-base); }
+.app-update-later:hover { background: var(--btn-liquid-bg-hover); color: var(--text-primary-base); }
+
+.app-update-actions .app-update-view,
+.settings-action-btn.settings-update-apply {
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+}
+
+.app-update-actions .app-update-view:hover,
+.settings-action-btn.settings-update-apply:hover {
+  background: color-mix(in srgb, var(--color-accent) 20%, var(--surface-glass-elevated));
+}
+
+.title-bar .app-update-indicator {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 50%;
+  background: var(--color-accent-subtle);
+  box-shadow: var(--glass-rim);
+  color: var(--color-accent-text);
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.title-bar .app-update-indicator::after {
+  content: "";
+  position: absolute;
+  inset: 1px 1px auto auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+.title-bar .app-update-indicator:hover { background: var(--btn-liquid-bg-hover); }
+
+.app-update-actions button:focus-visible,
+.title-bar .app-update-indicator:focus-visible,
+.settings-update-notes summary:focus-visible {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: 2px;
+}
+
+@media (max-width: 380px) {
+  .app-update-banner { gap: 7px; grid-template-columns: 29px minmax(0, 1fr) auto; }
+  .app-update-icon { width: 29px; height: 29px; }
+  .app-update-view svg { display: none; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .app-update-banner {
+    background: var(--surface-glass-elevated);
+    border-color: var(--text-muted-base);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* ── HUD Toast Notification ─────────────────────────── */
 .notefast-toast {
   position: fixed;
   inset: auto auto clamp(16px, 9dvh, 58px) 50%;
@@ -4247,8 +4389,24 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 .settings-update-progress,
 .settings-update-notes {
-  @apply mx-3.5 mb-3 text-xs;
+  @apply me-3.5 ms-[3.75rem] mb-3 text-xs;
   color: var(--text-muted);
+}
+
+.settings-software-update .settings-software-update-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.settings-update-apply { white-space: nowrap; }
+
+@container (max-width: 400px) {
+  .settings-software-update .settings-software-update-row {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+
+  .settings-software-update .settings-action-btn { grid-column: 2; justify-self: start; }
 }
 
 .settings-update-progress {
@@ -4259,6 +4417,20 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   @apply min-w-0 flex-1;
   accent-color: var(--color-accent);
 }
+
+.settings-update-progress progress[value] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-accent-subtle);
+}
+
+.settings-update-progress progress[value]::-webkit-progress-bar { background: transparent; }
+.settings-update-progress progress[value]::-webkit-progress-value { background: var(--color-accent); border-radius: 999px; }
+.settings-update-progress progress[value]::-moz-progress-bar { background: var(--color-accent); border-radius: 999px; }
 
 .settings-update-notes summary {
   @apply cursor-pointer font-semibold;

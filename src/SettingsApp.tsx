@@ -1,6 +1,6 @@
 import { ResourceUsage } from "./components/ResourceUsage";
 import { SoftwareUpdates } from "./components/SoftwareUpdates";
-import { useAppUpdateState } from "./lib/appUpdates";
+import { SHOW_SOFTWARE_UPDATES_EVENT, useAppUpdateState } from "./lib/appUpdates";
 import { WebBrowserSetting } from "./components/WebBrowserSetting";
 import { GlassClaritySlider } from "./components/GlassClaritySlider";
 import { DEFAULT_ZOOM, readZoom, ZOOM_KEYS, type ZoomMode } from "./lib/zoom";
@@ -9,6 +9,7 @@ import { requestEditorFlush } from "./lib/editorFlush";
 import { requestClearAllNotes } from "./lib/noteDeletion";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useRevealWindow } from "./lib/useRevealWindow";
 import {
   Info,
@@ -139,8 +140,12 @@ const ALIAS_ID_MAP: Record<string, string> = {
 };
 
 export default function SettingsApp() {
+  const [updateNavigation, setUpdateNavigation] = useState(() =>
+    new URLSearchParams(window.location.search).get("section") === "updates" ? 1 : 0,
+  );
   // Restore most recently viewed pane (Apple standard)
   const [activePane, setActivePane] = useState<SettingsPane>(() => {
+    if (updateNavigation) return "about";
     const saved = safeLocalStorageGetItem("notefast_settings_active_pane") as string | null;
     if (saved === "aliases") return "commands";
     if (saved && ["general", "commands", "storage", "about"].includes(saved)) {
@@ -198,10 +203,36 @@ export default function SettingsApp() {
 
   const headerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLElement>(null);
+  const [navigationReady, setNavigationReady] = useState(false);
+
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    listen(SHOW_SOFTWARE_UPDATES_EVENT, () => {
+      if (disposed) return;
+      setActivePane("about");
+      setUpdateNavigation(request => request + 1);
+    }).then(unlisten => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch(() => {}).finally(() => {
+      if (!disposed) setNavigationReady(true);
+    });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
 
   React.useLayoutEffect(() => {
     if (contentRef.current) contentRef.current.scrollTop = 0;
   }, [activePane]);
+
+  React.useLayoutEffect(() => {
+    if (updateNavigation) {
+      contentRef.current?.querySelector("#software-updates")?.scrollIntoView({ block: "nearest" });
+    }
+  }, [updateNavigation]);
 
   useEffect(() => {
     if (activePane !== "about" || appArchitecture) return;
@@ -216,7 +247,7 @@ export default function SettingsApp() {
 
   // The theme and the selected pane must commit before the window is shown.
   React.useLayoutEffect(initTheme, []);
-  useRevealWindow(true);
+  useRevealWindow(navigationReady);
 
   // Initialize real-time sync listeners on mount.
   useEffect(() => {

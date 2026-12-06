@@ -6,6 +6,7 @@ import { listenToSettingsSync } from "../lib/settingsSync";
 import { getStoredCommandsConfig, getCommandHotkey, CommandRow } from "../lib/commandsConfig";
 import { useNoteTitle } from "../lib/titleStore";
 import { useSaveStatus } from "../lib/saveStatusStore";
+import { UpdateIndicator } from "./UpdateBanner";
 
 interface TitleBarProps {
   title: string;
@@ -21,6 +22,7 @@ interface TitleBarProps {
   onTriggerImportFile?: () => void;
   onTriggerViewFile?: () => void;
   onOpenSaveConflict?: () => void;
+  updateIndicator?: { version: string; onView: () => void };
 }
 
 export function TitleBar({
@@ -33,6 +35,7 @@ export function TitleBar({
   onDeleteNote,
   onCopyMarkdown,
   onOpenSaveConflict,
+  updateIndicator,
 }: TitleBarProps) {
   const titleBarRef = useRef<HTMLDivElement>(null);
   // On macOS the expanded panel is still a regular, movable window.
@@ -268,6 +271,7 @@ export function TitleBar({
           )}
           <span className="title-text-content">{displayTitle || "Untitled"}</span>
         </div>
+        {updateIndicator && <UpdateIndicator {...updateIndicator} />}
         {saveStatus.isSaveBlocked && (
           <button
             onClick={(e) => {
