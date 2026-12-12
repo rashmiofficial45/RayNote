@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 112" fill="none">
+  <defs>
+    <linearGradient id="metal">
+      <stop stop-color="#8697ad"/>
+      <stop offset=".13" stop-color="#d1ddea"/>
+      <stop offset=".33" stop-color="#f6fbff"/>
+      <stop offset=".66" stop-color="#c4d2e1"/>
+      <stop offset=".9" stop-color="#8c9caf"/>
+      <stop offset="1" stop-color="#bfccdd"/>
+    </linearGradient>
+    <linearGradient id="inside" x2=".1" y2="1">
+      <stop stop-color="#445166"/>
+      <stop offset="1" stop-color="#a6b8cd"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".4" y2="1">
+      <stop stop-color="#ffe4a5"/>
+      <stop offset="1" stop-color="#ef9a16"/>
+    </linearGradient>
+    <path id="glint" d="M0-13Q1-2 10 0Q1 1 0 13Q-1 1-10 0Q-1-2 0-13Z"/>
+  </defs>
+  <ellipse cx="72" cy="99" rx="30" ry="3" fill="#263349" opacity=".14"/>
+  <path d="M36 32H108L99 91C97 102 47 102 45 91Z" fill="url(#metal)" stroke="#8596a8" stroke-width=".7"/>
+  <path d="M49 50L54 86M64 52L66 89M80 52L78 89M95 50L90 86" stroke="#60738c" opacity=".38" stroke-linecap="round" stroke-width="5"/>
+  <path d="M49 50L54 86M64 52L66 89M80 52L78 89M95 50L90 86" stroke="white" opacity=".72" stroke-linecap="round" stroke-width="1.8" transform="translate(2 1)"/>
+  <path d="M34 29V33C34 47 110 47 110 33V29Z" fill="url(#metal)"/>
+  <ellipse cx="72" cy="29" rx="37" ry="10" stroke="#e5eff9" stroke-width="3" fill="url(#inside)"/>
+  <g fill="url(#gold)">
+    <use href="#glint" transform="translate(105 16) scale(1.2)"/>
+    <use href="#glint" transform="translate(121 32) scale(.62)"/>
+    <use href="#glint" transform="translate(25 51) scale(.8)"/>
+  </g>
+</svg>

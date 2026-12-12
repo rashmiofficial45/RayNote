@@ -24,6 +24,7 @@ interface TrashDialogProps {
 
 export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -38,9 +39,16 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
   useEffect(() => {
     const dialog = dialogRef.current;
     dialog?.showModal();
-    searchRef.current?.focus();
     return () => dialog?.close();
   }, []);
+
+  const empty = notes?.length === 0;
+  const searchable = !confirmation && !!notes?.length;
+  useEffect(() => {
+    if (working) return;
+    if (empty) closeRef.current?.focus();
+    else if (searchable) searchRef.current?.focus();
+  }, [empty, searchable, working]);
 
   const titles = useMemo(() => notes?.map((note) => ({
     note,
@@ -68,7 +76,6 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
   const cancelConfirmation = () => {
     setConfirmation(null);
     setError("");
-    requestAnimationFrame(() => searchRef.current?.focus());
   };
 
   const handleEscape = (event: { preventDefault: () => void }) => {
@@ -118,7 +125,6 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
       else setError(restoring ? "Could not restore this note." : "Could not permanently delete this note.");
     } finally {
       setWorking(false);
-      requestAnimationFrame(() => searchRef.current?.focus());
     }
   };
 
@@ -176,17 +182,17 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
     >
       {!confirmation && <header className="trash-header">
         <div className="trash-heading">
-          <h2 id="trash-title"><Trash2 size={17} aria-hidden="true" />Trash</h2>
+          <h2 id="trash-title">{!empty && <Trash2 size={17} aria-hidden="true" />}Trash</h2>
           {notes && notes.length > 0 && <span className="trash-count">
             {searchQuery ? `${results.length} of ` : ""}{notes.length} {notes.length === 1 ? "note" : "notes"}
           </span>}
         </div>
-        <button type="button" disabled={working} className="trash-close" aria-label="Close Trash" onClick={onClose}>
+        <button ref={closeRef} type="button" disabled={working} className="trash-close" aria-label="Close Trash" onClick={onClose}>
           <X size={18} aria-hidden="true" />
         </button>
       </header>}
 
-      {!confirmation && (
+      {searchable && (
         <div className="smart-search-header trash-search">
           <Search className="smart-search-icon" size={15} aria-hidden="true" />
           <input ref={searchRef} className="smart-search-input" type="search" value={query}
@@ -213,12 +219,13 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
         <div className="trash-initial-placeholder" role="status">
           <span className="sr-only">Loading Trash…</span>
         </div>
-      ) : results.length === 0 && searchQuery ? (
+      ) : !empty && results.length === 0 ? (
         <p className="trash-empty trash-no-results" role="status">No notes match your search.</p>
-      ) : results.length === 0 ? (
+      ) : empty ? (
         <div className="trash-empty-state" role="status">
-          <span className="trash-empty-icon" aria-hidden="true"><Trash2 size={32} strokeWidth={1.45} /></span>
-          <p>No notes in Trash</p>
+          <img src="/empty-trash.svg" width="128" height="100" alt="" draggable={false} />
+          <h3>No notes in Trash</h3>
+          <p>Move a note to Trash and you can restore it here.</p>
         </div>
       ) : (
         <ul ref={listRef} className="trash-list" aria-label="Trashed notes">

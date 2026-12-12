@@ -60,6 +60,17 @@ describe("Trash bulk actions", () => {
     expect(restored).toHaveBeenCalledOnce();
     expect(showToast).toHaveBeenCalledWith("2 notes restored", expect.anything());
     expect(host.textContent).toContain("No notes in Trash");
+    expect(host.querySelector("input")).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector(".trash-close"));
+  });
+
+  it("keeps search available when a filter hides every note", async () => {
+    await mount();
+    await filter("missing");
+    expect(host.textContent).toContain("No notes match your search.");
+    await act(async () => host.querySelector<HTMLButtonElement>(".trash-clear-search")!.click());
+    expect(host.querySelectorAll(".trash-row")).toHaveLength(2);
+    expect(document.activeElement).toBe(host.querySelector("input"));
   });
 
   it("requires confirmation and deletes all confirmed notes regardless of search", async () => {
