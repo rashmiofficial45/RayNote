@@ -10,7 +10,7 @@ const STATE_EVENT: &str = "app-update-state";
 pub const UPDATE_EXIT_CODE: i32 = 76;
 const CHECK_ERROR: &str = "Could not check for an update. Try again.";
 const SAVE_ERROR: &str = "Your notes could not be saved. The update was canceled.";
-const INSTALL_ERROR: &str = "Could not install the update. Check that rayNote is in an Applications folder you can write to, then try again.";
+const INSTALL_ERROR: &str = "Could not install the update. Check that RayNote is in an Applications folder you can write to, then try again.";
 
 pub struct Updates(Mutex<UpdateState>);
 
@@ -157,7 +157,7 @@ pub async fn check_for_app_update(
         Ok(Some(_)) => UpdateState::Failed(CHECK_ERROR),
         Ok(None) => UpdateState::Current,
         Err(error) => {
-            eprintln!("rayNote update check failed: {error}");
+            eprintln!("RayNote update check failed: {error}");
             UpdateState::Failed(CHECK_ERROR)
         }
     };
@@ -218,7 +218,7 @@ pub async fn install_app_update(
             Ok(snapshot)
         }
         Err(error) => {
-            eprintln!("rayNote update download failed: {error}");
+            eprintln!("RayNote update download failed: {error}");
             Ok(updates.set(
                 &app,
                 UpdateState::Failed("Could not download or verify the update. Try again."),
@@ -259,7 +259,7 @@ pub fn install_ready(app: &AppHandle) -> bool {
         (candidate, bytes)
     };
     if let Err(error) = candidate.install(bytes) {
-        eprintln!("rayNote update installation failed: {error}");
+        eprintln!("RayNote update installation failed: {error}");
         updates.set(app, UpdateState::Failed(INSTALL_ERROR));
         return false;
     }
@@ -271,13 +271,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_build_config_initializes_the_updater_without_enabling_it() {
+    fn local_build_uses_the_signed_release_feed() {
         let app: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let config = &app["plugins"]["updater"];
         let plugin: tauri_plugin_updater::Config = serde_json::from_value(config.clone()).unwrap();
 
-        assert!(plugin.endpoints.is_empty());
-        assert!(matches!(*Updates::new(Some(config)).lock(), UpdateState::Unavailable));
+        assert_eq!(plugin.endpoints.len(), 1);
+        assert_eq!(
+            plugin.endpoints[0].as_str(),
+            "https://github.com/rashmiofficial45/RayNote/releases/latest/download/latest.json"
+        );
+        assert!(matches!(*Updates::new(Some(config)).lock(), UpdateState::Idle));
+    }
+
+    #[test]
+    fn incomplete_configuration_disables_updates() {
+        let config = serde_json::json!({"pubkey": "test", "endpoints": ["https://example.com"]});
+        assert!(matches!(*Updates::new(Some(&config)).lock(), UpdateState::Unavailable));
     }
 }
