@@ -49,7 +49,7 @@ function fixture() {
   }
   cpSync(path.join(projectRoot, 'scripts', 'package-dmg.sh'), path.join(scripts, 'package-dmg.sh'));
   const config = {
-    productName: 'rayNote',
+    productName: 'RayNote',
     identifier: 'com.raynote.desktop',
     version: '2.7.1',
     bundle: { macOS: { minimumSystemVersion: '11.0' } },
@@ -98,13 +98,13 @@ case "${'${0##*/}'}" in
     case "$1" in
       attach)
         while [ "$1" != -mountpoint ]; do shift; done
-        cp -R "$MOCK_APP" "$2/rayNote.app"
+        cp -R "$MOCK_APP" "$2/RayNote.app"
         if [ "$MOCK_TAMPERED" = yes ]; then
-          echo corrupt > "$2/rayNote.app/Contents/magic.txt"
+          echo corrupt > "$2/RayNote.app/Contents/magic.txt"
         fi
         ln -s /Applications "$2/Applications" ;;
       detach)
-        rm -r "$2/rayNote.app"
+        rm -r "$2/RayNote.app"
         rm "$2/Applications" ;;
       verify) ;;
       *) exit 97 ;;
@@ -138,7 +138,7 @@ esac
   };
 }
 
-describe('rayNote release packaging', () => {
+describe('RayNote release packaging', () => {
   it('rewrites an equals-form bundle list without altering adjacent options', () => {
     const { calls, write } = runWrapper(['build', '--bundles=app,dmg', '--target=x86_64-apple-darwin']);
     expect(calls[0][1].slice(1)).toEqual(['build', '--bundles=app', '--target=x86_64-apple-darwin']);
@@ -216,9 +216,11 @@ describe('rayNote release packaging', () => {
     const result = spawnSync('python3', ['-c', `
 import runpy, sys
 settings = runpy.run_path(sys.argv[1])
-assert settings["files"] == [sys.argv[2]], settings["files"]
-assert "rayNote.app" not in settings.get("hide", [])
-assert "rayNote.app" not in settings.get("hide_extensions", [])
+assert settings["files"] == [(sys.argv[2], "RayNote.app")], settings["files"]
+assert settings["icon_locations"]["RayNote.app"] == (165, 174)
+assert settings["icon_locations"]["Applications"] == (535, 174)
+assert "RayNote.app" not in settings.get("hide", [])
+assert "RayNote.app" not in settings.get("hide_extensions", [])
 `, settings, app], { encoding: 'utf8', env: { ...process.env, RAYNOTE_APP_PATH: app } });
     expect(result.status, result.stderr).toBe(0);
   });

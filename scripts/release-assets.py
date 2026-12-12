@@ -72,7 +72,7 @@ def release_notes(tag):
         ["git", "for-each-ref", "--format=%(contents:subject)%0a%0a%(contents:body)", f"refs/tags/{tag}"],
         cwd=ROOT, text=True,
     ).strip()
-    return notes[:16000] or f"rayNote {tag[1:]}"
+    return notes[:16000] or f"RayNote {tag[1:]}"
 
 
 def prepare(repo, tag, archive, output, scratch):
@@ -160,7 +160,7 @@ def publish(repo, tag, output):
 
     subprocess.run(
         ["gh", "release", "create", tag, "--repo", repo, "--draft", "--verify-tag", "--notes-file", "-",
-         "--title", f"rayNote {tag[1:]}", *(str(output / name) for name in sorted(actual_names))],
+         "--title", f"RayNote {tag[1:]}", *(str(output / name) for name in sorted(actual_names))],
         check=True, input=manifest["notes"], text=True,
     )
     # Keep this release invisible to updaters until GitHub confirms every uploaded byte.

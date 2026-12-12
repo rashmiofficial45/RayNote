@@ -10,14 +10,14 @@ OUTPUT=""
 BUILT_AFTER=""
 
 fail() {
-  printf 'rayNote DMG: %s\n' "$*" >&2
+  printf 'RayNote DMG: %s\n' "$*" >&2
   exit 1
 }
 
 usage() {
   cat <<'USAGE'
 Usage: package-dmg.sh [--target TARGET] [--debug] [--app BUNDLE] [--built-after FILE] [--output FILE]
-Build a fresh rayNote app and package it into a verified disk image.
+Build a fresh RayNote app and package it into a verified disk image.
 Use --app to package one specific existing bundle. Use --built-after to require
 a completed build newer than FILE instead of starting another build.
 USAGE
@@ -159,12 +159,12 @@ STAGING_DIR="$(mktemp -d "$OUTPUT_DIR/.raynote-dmg.XXXXXX")"
 STAGED_DMG="$STAGING_DIR/image.dmg"
 MOUNT_DIR="$STAGING_DIR/mount"
 mkdir "$MOUNT_DIR"
-(cd "$ROOT_DIR" && RAYNOTE_APP_PATH="$APP_SRC" dmgbuild -s "$ROOT_DIR/scripts/dmg_settings.py" rayNote "$STAGED_DMG")
+(cd "$ROOT_DIR" && RAYNOTE_APP_PATH="$APP_SRC" dmgbuild -s "$ROOT_DIR/scripts/dmg_settings.py" RayNote "$STAGED_DMG")
 
 hdiutil verify "$STAGED_DMG" >/dev/null
 hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_DIR" "$STAGED_DMG" >/dev/null
 MOUNTED=true
-PACKAGED_APP="$MOUNT_DIR/$APP_NAME"
+PACKAGED_APP="$MOUNT_DIR/RayNote.app"
 codesign --verify --deep --strict "$PACKAGED_APP"
 [[ -x "$PACKAGED_APP/Contents/MacOS/raynote" ]] || fail "The packaged copy of raynote is not executable."
 [[ "$(readlink "$MOUNT_DIR/Applications")" == /Applications ]] || fail "The disk image lacks an Applications shortcut."
@@ -188,6 +188,8 @@ def tree(root):
     return entries
 
 source, packaged = (Path(item) for item in sys.argv[1:])
+if packaged.name not in os.listdir(packaged.parent):
+    sys.exit("Expected exact Finder filename RayNote.app")
 left, right = tree(source), tree(packaged)
 for item in sorted(left.keys() | right.keys()):
     if (left.get(item) != right.get(item)
@@ -199,4 +201,4 @@ hdiutil detach "$MOUNT_DIR" >/dev/null
 MOUNTED=false
 
 mv -f "$STAGED_DMG" "$OUTPUT"
-printf 'Verified rayNote disk image: %s\n' "$OUTPUT"
+printf 'Verified RayNote disk image: %s\n' "$OUTPUT"
