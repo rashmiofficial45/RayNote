@@ -356,7 +356,13 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
                 {searchError ? "Please try your search again." : <>No matching documents for &ldquo;{query}&rdquo;</>}
               </div>
             </div>
-          ) : null}
+          ) : (
+            <div className="smart-search-empty" role="status">
+              <FileText size={22} aria-hidden="true" />
+              <div className="smart-search-empty-title">No notes yet</div>
+              <div className="smart-search-empty-desc">Your notes will appear here as you create them.</div>
+            </div>
+          )}
         </div>
       </div>
     </div>

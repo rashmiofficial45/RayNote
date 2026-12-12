@@ -261,7 +261,7 @@ describe("Smart Search - Request Cancellation & Stale Response Rejection", () =>
     const req3Data: SearchResult[] = [
       {
         id: "fresh-3",
-        title: "rayNote Guide",
+        title: "RayNote Guide",
         snippet: "",
         score: 1000,
         match_type: "exact_title",

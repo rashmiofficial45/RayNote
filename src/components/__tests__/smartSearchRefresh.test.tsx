@@ -33,5 +33,6 @@ describe('SmartSearch library refresh regressions', () => {
   it('accepts authoritative empty results and removes cached deleted notes', async () => {
     await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={() => {}} notes={[summary]} />));
     expect(host.textContent).not.toContain('Original note');
+    expect(host.querySelector('[role=status]')?.textContent).toContain('No notes yet');
   });
 });

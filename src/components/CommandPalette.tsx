@@ -720,7 +720,7 @@ export function CommandPalette({
     {
       id: "quit-app",
       category: "App Controls",
-      label: "Quit rayNote",
+      label: "Quit RayNote",
       icon: <Power size={14} className="text-red-400" />,
       shortcut: getShortcut("quit", "⌘Q"),
       keywords: ["quit", "exit", "close app", "terminate", "kill"],
