@@ -4,7 +4,7 @@ set -e
 rm -rf /tmp/test_rw.dmg /tmp/test_stage
 mkdir -p /tmp/test_stage/.background
 cp src-tauri/icons/dmg-background.png /tmp/test_stage/.background/
-cp -R src-tauri/target/release/bundle/macos/rayNote.app /tmp/test_stage/
+cp -R src-tauri/target/release/bundle/macos/rayNote.app /tmp/test_stage/RayNote.app
 ln -s /Applications /tmp/test_stage/Applications
 
 hdiutil create -srcfolder /tmp/test_stage -volname "test_rw" -fs HFS+ -format UDRW -size 60m /tmp/test_rw.dmg -quiet
@@ -22,7 +22,7 @@ tell application "Finder"
     set current view to icon view
     set toolbar visible to false
     set statusbar visible to false
-    set bounds to {100, 100, 920, 640}
+    set bounds to {100, 100, 800, 520}
   end tell
   set opts to icon view options of w
   set arrangement of opts to not arranged
@@ -30,8 +30,8 @@ tell application "Finder"
   set text size of opts to 13
   set background picture of opts to bgFile
   
-  set position of item "rayNote.app" of d to {210, 365}
-  set position of item "Applications" of d to {610, 365}
+  set position of item "RayNote.app" of d to {165, 174}
+  set position of item "Applications" of d to {535, 174}
   try
     set position of folder ".background" of d to {3000, 3000}
   end try

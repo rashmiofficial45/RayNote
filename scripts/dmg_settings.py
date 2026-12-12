@@ -2,7 +2,7 @@
 import os
 
 # Volume name
-volume_name = 'rayNote'
+volume_name = 'RayNote'
 
 # Volume format (UDZO is standard compressed disk image)
 format = 'UDZO'
@@ -10,12 +10,12 @@ format = 'UDZO'
 # Volume icon
 icon = 'src-tauri/icons/icon.icns'
 
-# Background image (1640x1080 @ 144 DPI / 2x Retina for 820x540 window)
+# Background image (1400x840 @ 144 DPI / 2x Retina for 700x420 window)
 background = 'src-tauri/icons/dmg-background.png'
 
 # Window position & size: ((x, y), (width, height))
-# Center on typical desktop: x=200, y=120, width=820, height=540
-window_rect = ((200, 120), (820, 540))
+# Center on typical desktop: x=200, y=120, width=700, height=420
+window_rect = ((200, 120), (700, 420))
 
 # Default view
 default_view = 'icon-view'
@@ -36,7 +36,8 @@ app_path = os.environ['RAYNOTE_APP_PATH']
 if not os.path.isdir(app_path) or os.path.basename(app_path) != 'rayNote.app':
     raise FileNotFoundError("RAYNOTE_APP_PATH must select the rayNote.app bundle")
 
-files = [app_path]
+app_name = 'RayNote.app'
+files = [(app_path, app_name)]
 
 symlinks = {
     'Applications': '/Applications'
@@ -49,11 +50,11 @@ hide = [
     '.VolumeIcon.icns'
 ]
 
-# Icon placement inside the 820 x 540 window
+# Icon placement inside the 700 x 420 window
 # Perfectly aligned with the glowing pedestals in dmg-background.png
 icon_locations = {
-    'rayNote.app': (210, 365),
-    'Applications': (610, 365),
+    app_name: (165, 174),
+    'Applications': (535, 174),
     '.background.png': (3000, 3000),
     '.VolumeIcon.icns': (3000, 3000)
 }

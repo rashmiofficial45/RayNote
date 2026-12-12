@@ -2,7 +2,7 @@
 set -e
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VOLUME_NAME="rayNote"
+VOLUME_NAME="RayNote"
 TEMP_DMG="/tmp/rayNote_builder.dmg"
 STAGE_DIR="/tmp/rayNote_builder_stage"
 
@@ -12,7 +12,7 @@ rm -rf "${TEMP_DMG}" "${STAGE_DIR}"
 
 mkdir -p "${STAGE_DIR}/.background"
 cp "${ROOT_DIR}/src-tauri/icons/dmg-background.png" "${STAGE_DIR}/.background/dmg-background.png"
-cp -R "${ROOT_DIR}/src-tauri/target/release/bundle/macos/rayNote.app" "${STAGE_DIR}/rayNote.app"
+cp -R "${ROOT_DIR}/src-tauri/target/release/bundle/macos/rayNote.app" "${STAGE_DIR}/RayNote.app"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
 if [[ -f "${ROOT_DIR}/src-tauri/icons/icon.icns" ]]; then
@@ -42,7 +42,7 @@ fi
 echo "Running AppleScript for disk '${VOLUME_NAME}'..."
 osascript << 'EOF'
 tell application "Finder"
-  tell disk "rayNote"
+  tell disk "RayNote"
     open
     delay 1.5
     set w to container window
@@ -50,7 +50,7 @@ tell application "Finder"
       set current view to icon view
       set toolbar visible to false
       set statusbar visible to false
-      set bounds to {100, 100, 920, 640}
+      set bounds to {100, 100, 800, 520}
     end tell
     
     set opts to icon view options of w
@@ -61,10 +61,10 @@ tell application "Finder"
     set background picture of opts to file ".background:dmg-background.png"
     
     try
-      set position of item "rayNote.app" to {210, 365}
+      set position of item "RayNote.app" to {165, 174}
     end try
     try
-      set position of item "Applications" to {610, 365}
+      set position of item "Applications" to {535, 174}
     end try
     try
       set position of item ".background" to {3000, 3000}
