@@ -1,8 +1,8 @@
-# rayNote
+# RayNote
 
 > **A minimal, always-on-top floating note-taking app for macOS — inspired by Raycast Notes.**
 
-rayNote is a hyper-fast, distraction-free notes companion built with **Tauri v2 (Rust) + React 19 + TypeScript + TipTap v3 + SQLite FTS5**. It floats above every app — including fullscreen spaces — and is summoned in milliseconds via a global hotkey.
+RayNote is a hyper-fast, distraction-free notes companion built with **Tauri v2 (Rust) + React 19 + TypeScript + TipTap v3 + SQLite FTS5**. It floats above every app — including fullscreen spaces — and is summoned in milliseconds via a global hotkey.
 
 ---
 
@@ -33,7 +33,7 @@ rayNote is a hyper-fast, distraction-free notes companion built with **Tauri v2 
 
 ## 📋 Prerequisites
 
-Before running rayNote locally, ensure you have all of the following installed:
+Before running RayNote locally, ensure you have all of the following installed:
 
 ### 1. Rust & Cargo
 ```bash
@@ -79,8 +79,8 @@ cargo install tauri-cli --version "^2"
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/rashmiofficial45/rayNote.git
-cd rayNote
+git clone https://github.com/rashmiofficial45/RayNote.git
+cd RayNote
 ```
 
 ### 2. Install frontend dependencies
@@ -96,7 +96,7 @@ pnpm tauri dev
 This command:
 - Starts the **Vite dev server** on `http://localhost:1420` (with Hot Module Replacement)
 - Compiles the **Rust backend** in debug mode
-- Opens the rayNote floating window with DevTools accessible
+- Opens the RayNote floating window with DevTools accessible
 
 > **First run takes longer** (~2–5 min) while Cargo downloads and compiles all Rust crates. Subsequent runs are fast.
 
@@ -143,16 +143,17 @@ pnpm tauri build --target aarch64-apple-darwin
 | Rust build profile | `release` (LTO · codegen-units=1 · opt-level=3 · stripped) |
 | Output artifacts | `src-tauri/target/aarch64-apple-darwin/release/bundle/` |
 | Bundle targets | `.dmg` and `.app` (macOS) |
-| Binary size | ~10–15 MB (optimized) |
 
 **Output locations after build:**
 ```
 src-tauri/target/aarch64-apple-darwin/release/bundle/
 ├── dmg/
-│   └── rayNote_0.1.0_aarch64.dmg   # Local test disk image
+│   └── rayNote_<version>_aarch64.dmg   # Local test disk image
 └── macos/
     └── rayNote.app                 # App bundle
 ```
+
+The installer displays `RayNote.app`. Keep the existing build and updater archive filenames for compatibility. Local builds use the same HTTPS feed and public verification key as releases. **Check for Updates** in Settings → About fetches the latest version inside RayNote. Installation requires **Update & Restart**.
 
 Build just the app bundle with `pnpm exec tauri build --target aarch64-apple-darwin --bundles app`. Both build paths leave the installed app alone. For public downloads and in-app updates, use the [release workflow](#public-releases-and-updates).
 
@@ -176,7 +177,7 @@ To run with extra Rust diagnostic output logged to the terminal:
 RUST_LOG=debug pnpm tauri dev
 ```
 
-To see only rayNote-specific logs:
+To see only RayNote-specific logs:
 ```bash
 RUST_LOG=raynote=debug pnpm tauri dev
 ```
@@ -205,24 +206,25 @@ The free release uses ad hoc macOS code signing for Apple Silicon and a separate
 Set the next version in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`. Refresh the Cargo lockfile with `cargo check --manifest-path src-tauri/Cargo.toml`, verify the change, and commit it to `main`. Use an annotated tag so its message becomes the release notes on GitHub and in the app. Pushing the tag initiates public publication.
 
 ```bash
-git push origin main
-git tag -a v0.1.0 -m "rayNote 0.1.0" -m "Describe what changed for users."
-git push origin refs/tags/v0.1.0
+version=$(node -p "require('./package.json').version")
+python3 scripts/release-assets.py validate-tag "v$version" &&
+  git tag -a "v$version" -m "RayNote $version" -m "Describe what changed for users." &&
+  git push --atomic origin main "refs/tags/v$version"
 ```
 
 If asset verification leaves an incomplete draft, inspect and remove that unpublished draft before rerunning the failed job. Published releases remain immutable in this workflow.
 
-If GitHub did not create a run for an already-pushed tag, verify the tag points to the reviewed commit and that no run or draft exists. Then dispatch the same workflow from `main` for that tag with `gh workflow run release.yml --ref main -f release_tag=v0.1.0`. Leave the tag on its original commit.
+If GitHub did not create a run for an already-pushed tag, verify the tag points to the reviewed commit and that no run or draft exists. Then dispatch the same workflow from `main` for that tag with `gh workflow run release.yml --ref main -f release_tag="v$version"`. Leave the tag on its original commit.
 
 **Release checklist for coding agents**
 
 1. Confirm the intended version and approval to publish. Review the diff for secrets, confirm that the configured public key still matches the production key, and run the regression suites.
-2. Push the reviewed commit and matching annotated tag. Watch the **Publish rayNote for macOS** workflow through the publish job. If any check fails, stop and report it. The workflow publishes the DMG, update archive, signature, manifest, and checksums as one release. A failed run must never be worked around by uploading an unverified asset.
+2. Push the reviewed commit and matching annotated tag. Watch the **Publish RayNote for macOS** workflow through the publish job. If any check fails, stop and report it. The workflow publishes the DMG, update archive, signature, manifest, and checksums as one release. A failed run must never be worked around by uploading an unverified asset.
 3. Download the public assets and check `SHA256SUMS`. Confirm that `latest.json` names the new version and points to its Apple Silicon archive. Use a separate macOS account or another Apple Silicon Mac for the upgrade test and keep personal note data out of that account.
 
 **Install and approve on macOS**
 
-Download the Apple Silicon DMG from the official release. Optionally compare `shasum -a 256 rayNote_0.1.0_aarch64.dmg` with that release's `SHA256SUMS`. Open the image, drag rayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
+Download the Apple Silicon DMG from the official release. Optionally compare `shasum -a 256 rayNote_0.1.3_aarch64.dmg` with that release's `SHA256SUMS`. Open the image, drag RayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
 
 Existing users need the first updater-enabled DMG once. After that, the app checks shortly after opening and every six hours while running. **Settings → About → Software Updates** shows release notes, download progress, and **Update & Restart**. The app verifies the HTTPS download and saves pending edits before restarting.
 
@@ -239,7 +241,7 @@ Set the `release` environment variable `RAYNOTE_RELEASE_MODE` to `notarized` onl
 ## 📁 Project Structure
 
 ```
-rayNote/
+RayNote/
 ├── src/                          # React + TypeScript frontend
 │   ├── main.tsx                  # Entry point — routes to App or SettingsApp
 │   ├── App.tsx                   # Main floating notes window
@@ -273,7 +275,7 @@ rayNote/
 
 ## 🗄️ Data Storage
 
-rayNote stores all data **locally on your Mac**. No cloud, no telemetry.
+RayNote stores all data **locally on your Mac**. No cloud, no telemetry.
 
 | File | Location | Purpose |
 |---|---|---|

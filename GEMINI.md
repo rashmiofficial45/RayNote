@@ -1,8 +1,8 @@
-# rayNote Agent Guidelines & Memory
+# RayNote Agent Guidelines & Memory
 
 See [AGENTS.md](file:///Users/rashmipersonal/Desktop/MAC Apps/rayNote/AGENTS.md) for full architectural maps, database schemas, and feature-to-file mappings.
 
-## Core Rules for rayNote:
+## Core Rules for RayNote:
 1. **Database & Persistence**:
    - SQLite WAL mode with dual reader/writer connections in [src-tauri/src/database.rs](file:///Users/rashmipersonal/Desktop/MAC Apps/rayNote/src-tauri/src/database.rs).
    - In-memory metadata cache is maintained in-place with precomputed lowercase titles (`title_lower`). Never invalidate without updating `cache_gen`.

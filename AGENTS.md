@@ -1,6 +1,6 @@
-# rayNote Architecture, Database & Feature File Map
+# RayNote Architecture, Database & Feature File Map
 
-This document serves as the persistent memory and authoritative architectural reference for rayNote (formerly NoteFast). All agents working in this repository should consult this reference.
+This document serves as the persistent memory and authoritative architectural reference for RayNote (formerly NoteFast). All agents working in this repository should consult this reference.
 
 ---
 
