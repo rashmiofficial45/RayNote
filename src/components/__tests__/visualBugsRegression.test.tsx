@@ -23,7 +23,7 @@ describe("Visual Bugs & Theme Consistency Regressions", () => {
     host.remove();
   });
 
-  it("SwitchConflictModal uses rayNote modal design tokens and no undefined variables", async () => {
+  it("SwitchConflictModal uses RayNote modal design tokens and no undefined variables", async () => {
     await act(async () => {
       root.render(
         <SwitchConflictModal
@@ -49,14 +49,14 @@ describe("Visual Bugs & Theme Consistency Regressions", () => {
     const cssPath = path.resolve(__dirname, "../../index.css");
     const css = fs.readFileSync(cssPath, "utf8");
 
-    const closeButton = css.match(/^\.settings-close-button\s*\{([^}]+)\}/m)?.[1];
+    const closeButton = css.match(/^\.settings-window-control\s*\{([^}]+)\}/m)?.[1];
     expect(closeButton).toMatch(/-webkit-app-region:\s*no-drag/);
-    expect(closeButton).toMatch(/width:\s*44px/);
-    const closeDot = css.match(/\.settings-close-dot\s*\{([^}]*)\}/)?.[1] || "";
-    expect(closeDot).toMatch(/background:\s*#ff5f57/);
-    expect(closeDot).toMatch(/width:\s*18px/);
+    expect(closeButton).toMatch(/width:\s*24px/);
+    const closeDot = css.match(/\.settings-window-control \.settings-light\s*\{([^}]*)\}/)?.[1] || "";
+    expect(css).toMatch(/\.settings-close-dot\s*\{[^}]*background-color:\s*#ff5f57/);
+    expect(closeDot).toMatch(/width:\s*14px/);
     expect(closeButton).toMatch(/height:\s*44px/);
-    expect(closeDot).toMatch(/height:\s*18px/);
+    expect(closeDot).toMatch(/height:\s*14px/);
   });
 
   it("Box shadow declarations in index.css contain no malformed duplicate insets", () => {
