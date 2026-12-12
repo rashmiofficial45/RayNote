@@ -76,3 +76,35 @@ it('never starts native fallback after a released frame lookup rejects',async()=
  act(()=>edge.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,bubbles:true})));
  await act(async()=>reject(new Error('frame unavailable')));expect(resize.start).not.toHaveBeenCalled();
 });
+
+it('coalesces resize writes and commits the release position after the live frame', async () => {
+  const frames: unknown[] = [];
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'get_native_window_frame') return { x: 10, y: 20, width: 400, height: 600 };
+    frames.push(args);
+    if (frames.length === 1) await new Promise<void>(resolve => { finish = resolve; });
+  });
+  await act(async () => root.render(<WindowResizeHandles />));
+  const edge = host.querySelector('.corner-se')!;
+  const pointer = (type: string, offset: number) => {
+    edge.dispatchEvent(new PointerEvent(type, {
+      button: 0, pointerId: 1, bubbles: true, buttons: type === 'pointerup' ? 0 : 1,
+      screenX: 100 + offset, screenY: 100 + offset,
+    }));
+  };
+  const tick = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  await act(async () => pointer('pointerdown', 0));
+  pointer('pointermove', 10);
+  pointer('pointermove', 20);
+  await tick();
+  pointer('pointermove', 30);
+  await tick();
+  pointer('pointerup', 40);
+  pointer('lostpointercapture', 0);
+  expect(frames).toEqual([{ x: 10, y: 0, width: 420, height: 620, save: false }]);
+  await act(async () => finish());
+  expect(frames).toHaveLength(2);
+  expect(frames[1]).toEqual({ x: 10, y: -20, width: 440, height: 640, save: true });
+  expect(host.querySelector('[data-window-resizing]')).toBeNull();
+});

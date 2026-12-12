@@ -86,40 +86,9 @@ function useResourceUsage() {
   return usage;
 }
 
-const formatPercent = (value: number | null | undefined) => value == null
-  ? "—"
-  : value > 0 && value < 0.1 ? "<0.1%" : `${value.toFixed(1)}%`;
-
-export function ResourceUsage() {
-  const usage = useResourceUsage();
-  const readings = [
-    { name: "RAM", value: usage ? `${Math.round(usage.ramBytes / 1_000_000).toLocaleString()} MB` : "—",
-      description: "Physical memory footprint" },
-    { name: "GPU", value: formatPercent(usage?.gpu), description: usage?.gpu == null
-      ? "Waiting for a GPU sample or GPU accounting is unavailable"
-      : "GPU execution time relative to the sampling interval" },
-    { name: "CPU", value: formatPercent(usage?.cpu), description: "Share of total CPU capacity across all logical cores" },
-  ];
-  return (
-    <section className="settings-card settings-resources" aria-labelledby="resource-usage-title">
-      <h2 id="resource-usage-title">Live resource usage</h2>
-      <p>Includes rayNote and the WebKit renderer and GPU processes used by its windows. Refreshes every two seconds.</p>
-      <dl>
-        {readings.map(({ name, value, description }) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
-            <dd>{description}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-}
-
 export function ResourceUsageFooter() {
   const usage = useResourceUsage();
-  return <div className="editor-resource-usage" title="rayNote physical memory footprint">
+  return <div className="editor-resource-usage" title="RayNote physical memory footprint">
     RAM {usage ? `${Math.round(usage.ramBytes / 1_000_000).toLocaleString()} MB` : "—"}
   </div>;
 }

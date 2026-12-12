@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Search, X, Keyboard } from "lucide-react";
 import { listenToSettingsSync } from "../lib/settingsSync";
 import {
@@ -21,6 +21,7 @@ interface ShortcutItem {
 }
 
 export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
   const [commandsConfig, setCommandsConfig] = useState<CommandRow[]>(getStoredCommandsConfig);
 
@@ -65,7 +66,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
       { keys: getKeys("settings", "⌘,"), description: "Open Settings / Preferences", category: "Navigation & App" },
       { keys: getKeys("hide", "⌘W"), description: "Hide Window (Run in Background)", category: "Navigation & App" },
       { keys: getKeys("toggle_fullscreen", "⌃F"), description: "Toggle Fullscreen (Green Button)", category: "Navigation & App" },
-      { keys: getKeys("quit", "⌘Q"), description: "Quit rayNote Completely", category: "Navigation & App" },
+      { keys: getKeys("quit", "⌘Q"), description: "Quit RayNote Completely", category: "Navigation & App" },
       { keys: getKeys("open-trash", OPEN_TRASH_HOTKEY), description: "Open Trash", category: "Navigation & App" },
       { keys: getKeys("delete", "⇧⌘⌫"), description: "Move Current Note to Trash", category: "Navigation & App" },
     ];
@@ -114,11 +115,12 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
 
   if (!isOpen) return null;
 
+  const query = filter.trim().toLowerCase();
   const filteredShortcuts = shortcutsList.filter(
     (s) =>
-      s.description.toLowerCase().includes(filter.toLowerCase()) ||
-      s.keys.some((k) => k.toLowerCase().includes(filter.toLowerCase())) ||
-      s.category.toLowerCase().includes(filter.toLowerCase())
+      s.description.toLowerCase().includes(query) ||
+      s.keys.join("").toLowerCase().includes(query) ||
+      s.category.toLowerCase().includes(query)
   );
 
   const categories = ["Navigation & App", "Formatting", "Blocks & Lists", "Sharing & View"] as const;
@@ -127,50 +129,49 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
     <div className="command-overlay shortcuts-overlay" onClick={onClose}>
       <div
         className="shortcuts-modal-container"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="shortcuts-title"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="shortcuts-modal-header">
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-full bg-[var(--color-accent-muted)] border border-[var(--color-accent)] flex items-center justify-center text-[var(--color-accent)]">
-              <Keyboard size={13} />
-            </div>
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">Keyboard Shortcuts</h2>
-          </div>
-          <button
-            onClick={onClose}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--btn-liquid-bg-hover)] transition-colors"
-            title="Close (Esc)"
-          >
-            <X size={15} />
+        <header className="shortcuts-modal-header">
+          <Keyboard size={21} strokeWidth={1.7} aria-hidden="true" />
+          <h2 id="shortcuts-title">Keyboard Shortcuts</h2>
+          <button type="button" onClick={onClose} aria-label="Close shortcuts" title="Close (Esc)">
+            <X size={16} aria-hidden="true" />
           </button>
-        </div>
-
-        {/* Filter input */}
-        <div className="shortcuts-modal-search">
-          <Search size={14} className="text-[var(--text-muted)] flex-shrink-0" />
+        </header>
+        <div className="smart-search-header shortcuts-modal-search">
+          <Search size={15} className="smart-search-icon" aria-hidden="true" />
           <input
-            type="text"
+            ref={inputRef}
+            className="smart-search-input"
+            aria-label="Search shortcuts"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Search shortcuts…"
             autoFocus
-            className="bg-transparent border-none outline-none text-xs text-[var(--text-primary)] placeholder:text-[var(--placeholder)] w-full"
+            spellCheck={false}
           />
+          {filter && (
+            <button type="button" className="smart-search-clear-btn" aria-label="Clear search"
+              onClick={() => { setFilter(""); inputRef.current?.focus(); }}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          )}
         </div>
 
-        {/* Categories list */}
         <div className="shortcuts-modal-body">
           {categories.map((cat) => {
             const items = filteredShortcuts.filter((s) => s.category === cat);
             if (items.length === 0) return null;
             return (
               <div key={cat} className="shortcuts-category-section">
-                <div className="shortcuts-category-title text-[10.5px] [font-weight:600] uppercase [letter-spacing:0.05em] text-[color:var(--color-accent)]">{cat}</div>
+                <h3 className="shortcuts-category-title">{cat}</h3>
                 <div className="shortcuts-grid">
-                  {items.map((item, idx) => (
-                    <div key={idx} className="shortcut-row">
-                      <span className="shortcut-description text-[11.5px] text-[color:var(--text-secondary)]">{item.description}</span>
+                  {items.map((item) => (
+                    <div key={item.description} className="shortcut-row">
+                      <span className="shortcut-description">{item.description}</span>
                       <div className="shortcut-keys">
                         {item.keys.map((k, kIdx) => (
                           <kbd key={kIdx} className="shortcut-key">
@@ -186,18 +187,17 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
           })}
 
           {filteredShortcuts.length === 0 && (
-            <div className="text-center py-8 text-[var(--text-muted)] text-xs">
-              No shortcuts found matching "{filter}"
+            <div role="status" className="smart-search-empty">
+              <strong className="smart-search-empty-title">No matching shortcuts</strong>
+              Try a command name or key combination.
             </div>
           )}
         </div>
 
-        {/* Footer tip */}
-        <div className="shortcuts-modal-footer">
-          <span className="text-[11px] text-[var(--text-muted)]">
-            Tip: Press <kbd className="shortcut-key text-[10px] px-1 py-0.5">/</kbd> in the editor to open the block insertion menu
-          </span>
-        </div>
+        <footer className="shortcuts-modal-footer">
+          <span aria-live="polite">{filteredShortcuts.length} {filteredShortcuts.length === 1 ? "shortcut" : "shortcuts"}</span>
+          <span><kbd className="shortcut-key">Esc</kbd> Close</span>
+        </footer>
       </div>
     </div>
   );
