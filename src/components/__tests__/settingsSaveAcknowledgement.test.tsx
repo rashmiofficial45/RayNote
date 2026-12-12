@@ -31,7 +31,7 @@ it('aborts Settings export when the editor owner rejects saving',async()=>{
 it('keeps a rejected global shortcut enable disabled in UI and storage',async()=>{
  localStorage.setItem('notefast_settings_active_pane','commands');localStorage.setItem('notefast_commands_config',JSON.stringify([{id:'toggle',enabled:false}]));
  let reject!:(error:Error)=>void;vi.mocked(invoke).mockImplementation(cmd=>cmd==='set_toggle_shortcut'?new Promise((_r,rej)=>{reject=rej}):Promise.resolve());
- await act(async()=>root.render(<SettingsApp/>));const toggle=host.querySelector('[aria-label="Toggle rayNote (Toggle Notes)"]') as HTMLInputElement;
+ await act(async()=>root.render(<SettingsApp/>));const toggle=host.querySelector('[aria-label="Toggle RayNote (Toggle Notes)"]') as HTMLInputElement;
  expect(toggle.classList.contains('is-checked')).toBe(false);await act(async()=>toggle.click());
  expect(toggle.classList.contains('is-checked')).toBe(false);
  await act(async()=>reject(new Error('Shortcut unavailable')));expect(toggle.classList.contains('is-checked')).toBe(false);
@@ -41,7 +41,7 @@ it('keeps a rejected global shortcut enable disabled in UI and storage',async()=
 it('commits enabled state only after successful native registration',async()=>{
  localStorage.setItem('notefast_settings_active_pane','commands');localStorage.setItem('notefast_commands_config',JSON.stringify([{id:'toggle',enabled:false}]));
  let finish!:()=>void;vi.mocked(invoke).mockImplementation(cmd=>cmd==='set_toggle_shortcut'?new Promise<void>(resolve=>{finish=resolve}):Promise.resolve());
- await act(async()=>root.render(<SettingsApp/>));const toggle=host.querySelector('[aria-label="Toggle rayNote (Toggle Notes)"]') as HTMLButtonElement;
+ await act(async()=>root.render(<SettingsApp/>));const toggle=host.querySelector('[aria-label="Toggle RayNote (Toggle Notes)"]') as HTMLButtonElement;
  await act(async()=>toggle.click());expect(toggle.classList.contains('is-checked')).toBe(false);
  await act(async()=>finish());expect(toggle.classList.contains('is-checked')).toBe(true);
  expect(JSON.parse(localStorage.getItem('notefast_commands_config')!).find((c:any)=>c.id==='toggle').enabled).toBe(true);

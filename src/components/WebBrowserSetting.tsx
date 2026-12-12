@@ -1,3 +1,4 @@
+import { updateGlass } from "./updateGlass";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Globe } from "lucide-react";
@@ -87,12 +88,12 @@ export function WebBrowserSetting() {
     ...(browsers ?? []),
   ];
   const description = saveError ? "Could not save your browser choice."
-    : loadError ? "Could not refresh the installed browsers. rayNote will retry."
+    : loadError ? "Could not refresh the installed browsers. RayNote will retry."
     : missing ? "Your preferred browser is unavailable. Web links use the system default."
-    : "Choose which browser opens web links from rayNote.";
+    : "Choose which browser opens web links from RayNote.";
 
   return (
-    <div className="settings-card">
+    <div {...updateGlass} className="settings-card">
       <div className="settings-row">
         <div className="settings-row-text">
           <label id="web-browser-label" htmlFor="web-browser" className="settings-row-title block">
@@ -135,6 +136,7 @@ export function WebBrowserSetting() {
           </button>
           {open && createPortal(
             <div
+              {...updateGlass}
               id="web-browser-options"
               role="menu"
               aria-labelledby="web-browser-label"

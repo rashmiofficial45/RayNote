@@ -2,11 +2,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import SettingsApp from "../../SettingsApp";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string) => {
-    if (command === "get_app_architecture") return "Apple Silicon";
+    if (command === "get_app_update_state") return { installedVersion: "1.2.3", status: { kind: "current" } };
     return {
       notes_count: 42,
       size_bytes: 1048576,
@@ -20,8 +21,15 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
+const controls = vi.hoisted(() => ({
+  minimize: vi.fn().mockResolvedValue(undefined),
+  isMinimized: vi.fn().mockResolvedValue(true),
+  hide: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
+    ...controls,
     onFocusChanged: vi.fn().mockResolvedValue(() => {}),
     close: vi.fn().mockResolvedValue(undefined),
   }),
@@ -63,6 +71,100 @@ describe("Settings sidebar navigation", () => {
     expect(sectionNames).toEqual(["General", "Commands", "Storage", "About"]);
   });
 
+  it("shows all three window controls and previews the selected font", async () => {
+    await act(async () => root.render(<SettingsApp />));
+    expect(Array.from(host.querySelectorAll(".settings-window-control"), button => button.getAttribute("aria-label")))
+      .toEqual(["Close Settings", "Minimize Settings", "Toggle Full Screen"]);
+    expect(host.querySelector(".settings-window-root > h1")?.textContent).toBe("Settings");
+    const picker = host.querySelector<HTMLSelectElement>(".settings-select-input")!;
+    expect(picker.style.fontFamily).toContain("Inter");
+    await act(async () => {
+      picker.value = "nunito";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(picker.style.fontFamily).toContain("Nunito");
+  });
+
+  it("only hides the existing Settings window if native minimize fails to take effect", async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const minimize = host.querySelector<HTMLButtonElement>('[aria-label="Minimize Settings"]')!;
+    await act(async () => minimize.click());
+    expect(controls.minimize).toHaveBeenCalledOnce();
+    expect(controls.hide).not.toHaveBeenCalled();
+    controls.isMinimized.mockResolvedValueOnce(false);
+    await act(async () => minimize.click());
+    expect(controls.hide).toHaveBeenCalledOnce();
+  });
+
+  it("drags from the fixed title and traffic-light area while excluding buttons", async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const press = (selector: string, button = 0) => {
+      host.querySelector(selector)!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button }));
+    };
+    vi.mocked(invoke).mockClear();
+    press(".settings-window-control span");
+    press(".settings-sidebar-item");
+    press(".settings-window-title", 2);
+    expect(invoke).not.toHaveBeenCalled();
+    press(".settings-window-title");
+    press(".settings-header-left");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledWith("start_native_drag");
+  });
+
+  it("cycles sidebar focus and keeps arrow keys local to command search", async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const items = host.querySelectorAll<HTMLButtonElement>(".settings-sidebar-item");
+    const press = async (key: string, metaKey = false) => {
+      await act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey, bubbles: true }));
+      });
+    };
+    items[0].focus();
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(items[3]);
+    expect(items[3].getAttribute("aria-current")).toBe("page");
+    await press("ArrowDown");
+    expect(document.activeElement).toBe(items[0]);
+    await press("2", true);
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => items[2].click());
+    expect(document.activeElement).toBe(items[2]);
+    await act(async () => items[1].click());
+    await press("f", true);
+    expect(document.activeElement).toBe(host.querySelector(".settings-aliases-search-input"));
+    await press("ArrowLeft");
+    expect(items[1].getAttribute("aria-current")).toBe("page");
+  });
+
+  it("starts filtering from Commands without consuming shortcuts or alias edits", async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const commands = host.querySelectorAll<HTMLButtonElement>(".settings-sidebar-item")[1];
+    await act(async () => commands.click());
+    const search = host.querySelector<HTMLInputElement>(".settings-aliases-search-input")!;
+    const press = async (key: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+      await act(async () => { document.activeElement!.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await press("a", { metaKey: true })).toBe(false);
+    expect(await press(" ")).toBe(false);
+    expect(await press("a", { isComposing: true })).toBe(false);
+    expect(search.value).toBe("");
+    host.querySelector("main")!.scrollTop = 450;
+    expect(await press("N", { shiftKey: true })).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("N");
+    expect(host.querySelector("main")!.scrollTop).toBe(0);
+    expect(await press("e")).toBe(false);
+    commands.focus();
+    await press("e");
+    expect(search.value).toBe("Ne");
+    await act(async () => host.querySelector<HTMLButtonElement>(".settings-alias-cell-btn")!.click());
+    expect(await press("w")).toBe(false);
+    expect(search.value).toBe("Ne");
+  });
+
   it("indicates the selected section and updates the pane heading and content", async () => {
     await act(async () => {
       root.render(<SettingsApp />);
@@ -95,12 +197,12 @@ describe("Settings sidebar navigation", () => {
       items[2].click();
     });
     expect(items[2].hasAttribute("aria-current")).toBe(true);
-    expect(host.textContent).toContain("SQLite Database Storage");
-    expect(host.textContent).toContain("Open in Finder");
+    expect(host.textContent).toContain("Space Used");
+    expect(host.textContent).not.toMatch(/SQLite|Database|Open in Finder/);
     expect(host.textContent).toContain("Total Notes");
     expect(host.textContent).toContain("Export All Notes");
     expect(host.textContent).toContain("Export Markdown");
-    expect(host.textContent).toContain("Danger Zone");
+    expect(host.textContent).toContain("Move All Notes to Trash");
     expect(host.textContent).toContain("Move All to Trash");
 
     // 4. Click About tab
@@ -108,9 +210,30 @@ describe("Settings sidebar navigation", () => {
       items[3].click();
     });
     expect(items[3].hasAttribute("aria-current")).toBe(true);
-    expect(host.textContent).toContain("rayNote");
-    expect(host.querySelector(".settings-about-platform")?.textContent).toBe("macOS Apple Silicon");
-    expect(host.textContent).toContain("Tech Stack");
+    expect(host.textContent).toContain("RayNote");
+    expect(host.textContent).toContain("Version 1.2.3");
+    expect(host.textContent).toContain("Software Updates");
+    expect(host.textContent).not.toMatch(/Architecture|Tech Stack|Live resource usage|Apple Silicon/);
+  });
+
+  it("restores pane scroll positions and starts filtered commands at the top", async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const items = host.querySelectorAll<HTMLButtonElement>(".settings-sidebar-item");
+    const main = host.querySelector("main")!;
+    main.scrollTop = 90;
+    await act(async () => items[1].click());
+    expect(main.scrollTop).toBe(0);
+    main.scrollTop = 600;
+    await act(async () => items[0].click());
+    expect(main.scrollTop).toBe(90);
+    await act(async () => items[1].click());
+    expect(main.scrollTop).toBe(600);
+    const search = host.querySelector<HTMLInputElement>(".settings-aliases-search-input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "code");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(main.scrollTop).toBe(0);
   });
 
   it("shows a recoverable empty state when the command filter finds no matches", async () => {

@@ -1,4 +1,5 @@
-import { ResourceUsage } from "./components/ResourceUsage";
+import { updateGlass } from "./components/updateGlass";
+import { SettingsNavigation, settingsPanes, type SettingsPane } from "./components/SettingsNavigation";
 import { SoftwareUpdates } from "./components/SoftwareUpdates";
 import { SHOW_SOFTWARE_UPDATES_EVENT, useAppUpdateState } from "./lib/appUpdates";
 import { WebBrowserSetting } from "./components/WebBrowserSetting";
@@ -9,18 +10,17 @@ import { requestEditorFlush } from "./lib/editorFlush";
 import { requestClearAllNotes } from "./lib/noteDeletion";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { useRevealWindow } from "./lib/useRevealWindow";
 import {
-  Info,
-  Sliders,
-  Keyboard,
-  Database,
+  ChevronsUpDown,
+  Maximize2,
+  HardDrive,
   RotateCcw,
   Minus,
   Plus,
   Check,
-  FolderOpen,
   FileDown,
   FileText,
   Trash2,
@@ -48,7 +48,6 @@ import {
 } from "./lib/theme";
 import {
   closeSettingsWindow,
-  openAppDataFolder,
   getStorageStats,
   StorageStats,
   exportAllNotesFromDb,
@@ -76,15 +75,6 @@ import {
   CLIPBOARD_COMMAND_IDS,
   clipboardMenuShortcut,
 } from "./lib/commandsConfig";
-
-const SETTINGS_PANES = {
-  general: { label: "General", icon: Sliders, tone: "bg-slate-500" },
-  commands: { label: "Commands", icon: Keyboard, tone: "bg-indigo-600" },
-  storage: { label: "Storage", icon: Database, tone: "bg-teal-700" },
-  about: { label: "About", icon: Info, tone: "bg-blue-600" },
-} as const;
-
-type SettingsPane = keyof typeof SETTINGS_PANES;
 
 const APPEARANCE_OPTIONS = [
   { value: "light", label: "Light" },
@@ -148,10 +138,7 @@ export default function SettingsApp() {
     if (updateNavigation) return "about";
     const saved = safeLocalStorageGetItem("notefast_settings_active_pane") as string | null;
     if (saved === "aliases") return "commands";
-    if (saved && ["general", "commands", "storage", "about"].includes(saved)) {
-      return saved as SettingsPane;
-    }
-    return "general";
+    return settingsPanes.find(pane => pane.id === saved)?.id ?? "general";
   });
 
   const update = useAppUpdateState();
@@ -184,6 +171,7 @@ export default function SettingsApp() {
 
   // Aliases state
   const [aliases, setAliases] = useState<Record<string, string>>(getStoredAliases);
+  const commandSearchRef = useRef<HTMLInputElement>(null);
   const [aliasSearch, setAliasSearch] = useState("");
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
   const [editingAliasValue, setEditingAliasValue] = useState("");
@@ -198,11 +186,17 @@ export default function SettingsApp() {
   const storageRequest = useRef(0);
   const [isClearing, setIsClearing] = useState(false);
   const [clearAgreed, setClearAgreed] = useState(false);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [appArchitecture, setAppArchitecture] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string } | null>(null);
+  const setActionMessage = useCallback((text: string) => setNotice({ text }), []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const headerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLElement>(null);
+  const scrollPositions = useRef<Partial<Record<SettingsPane, number>>>({});
   const [navigationReady, setNavigationReady] = useState(false);
 
   useEffect(() => {
@@ -210,6 +204,8 @@ export default function SettingsApp() {
     let stop: (() => void) | undefined;
     listen(SHOW_SOFTWARE_UPDATES_EVENT, () => {
       if (disposed) return;
+      setRecordingCommandId(null);
+      setEditingAliasId(null);
       setActivePane("about");
       setUpdateNavigation(request => request + 1);
     }).then(unlisten => {
@@ -225,25 +221,21 @@ export default function SettingsApp() {
   }, []);
 
   React.useLayoutEffect(() => {
-    if (contentRef.current) contentRef.current.scrollTop = 0;
+    const content = contentRef.current;
+    if (!content) return;
+    content.scrollTop = scrollPositions.current[activePane] ?? 0;
   }, [activePane]);
+
+  const filterCommands = (value: string) => {
+    setAliasSearch(value);
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  };
 
   React.useLayoutEffect(() => {
     if (updateNavigation) {
       contentRef.current?.querySelector("#software-updates")?.scrollIntoView({ block: "nearest" });
     }
   }, [updateNavigation]);
-
-  useEffect(() => {
-    if (activePane !== "about" || appArchitecture) return;
-    let disposed = false;
-    invoke<string>("get_app_architecture")
-      .then((architecture) => {
-        if (!disposed) setAppArchitecture(architecture);
-      })
-      .catch(() => {});
-    return () => { disposed = true; };
-  }, [activePane, appArchitecture]);
 
   // The theme and the selected pane must commit before the window is shown.
   React.useLayoutEffect(initTheme, []);
@@ -268,52 +260,16 @@ export default function SettingsApp() {
     return stopSync;
   }, []);
 
-  // Native window drag on mousedown for top header bar (identical to Note window)
-  useEffect(() => {
-    const header = headerRef.current;
-    if (!header) return;
+  const startWindowDrag = (event: React.MouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || event.defaultPrevented) return;
+    if (event.target instanceof Element && event.target.closest("button, input, select, textarea, label")) return;
 
-    const handleMouseDown = async (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (
-        target.closest("button") ||
-        target.closest("input") ||
-        target.closest("select") ||
-        target.closest("textarea") ||
-        target.closest("label")
-      ) {
-        return;
-      }
-
-      e.preventDefault();
-      window.getSelection()?.removeAllRanges();
-
-      if (e.button === 0) {
-        invoke("start_native_drag").catch((err) => {
-          console.error("start_native_drag error:", err);
-        });
-      }
-    };
-
-    const handleSelectStart = (e: Event) => {
-      e.preventDefault();
-    };
-
-    const handleDblClick = (e: MouseEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      window.getSelection()?.removeAllRanges();
-    };
-
-    header.addEventListener("mousedown", handleMouseDown);
-    header.addEventListener("selectstart", handleSelectStart);
-    header.addEventListener("dblclick", handleDblClick);
-    return () => {
-      header.removeEventListener("mousedown", handleMouseDown);
-      header.removeEventListener("selectstart", handleSelectStart);
-      header.removeEventListener("dblclick", handleDblClick);
-    };
-  }, []);
+    event.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    invoke("start_native_drag").catch((error) => {
+      console.error("Unable to drag Settings window", error);
+    });
+  };
 
   const loadStorageStats = useCallback(async () => {
     const request = ++storageRequest.current;
@@ -342,6 +298,8 @@ export default function SettingsApp() {
 
   const handlePaneChange = (pane: SettingsPane) => {
     if (pane === activePane) return;
+    if (contentRef.current) scrollPositions.current[activePane] = contentRef.current.scrollTop;
+    setNotice(null);
     setActivePane(pane);
     safeLocalStorageSetItem("notefast_settings_active_pane", pane);
   };
@@ -357,7 +315,6 @@ export default function SettingsApp() {
     if (conflict) {
       const message = `"${hotkey}" is already assigned to "${conflict.title}".`;
       setActionMessage(message);
-      setTimeout(() => setActionMessage((current) => current === message ? null : current), 3500);
     }
     return Boolean(conflict);
   }, [commands]);
@@ -378,7 +335,6 @@ export default function SettingsApp() {
       } catch (err) {
         console.warn("Invalid global shortcut:", err);
         setActionMessage(err instanceof Error ? err.message : "Invalid global shortcut");
-        setTimeout(() => setActionMessage(null), 3000);
         return;
       } finally { shortcutChangePendingRef.current = false; }
     }
@@ -489,7 +445,6 @@ export default function SettingsApp() {
     if (target) {
       const title = "title" in target ? target.title : target.label;
       setActionMessage(clean ? `Alias for "${title}" set to "${clean}"` : `Alias for "${title}" removed`);
-      setTimeout(() => setActionMessage(null), 2500);
     }
   };
 
@@ -505,7 +460,6 @@ export default function SettingsApp() {
     if (target) {
       const title = "title" in target ? target.title : target.label;
       setActionMessage(`Alias cleared for "${title}"`);
-      setTimeout(() => setActionMessage(null), 2000);
     }
   };
 
@@ -518,10 +472,9 @@ export default function SettingsApp() {
     setStoredAliases(defaults);
     broadcastSync({ type: "aliases_config", value: defaults });
     setActionMessage("Reset all shortcuts and aliases to defaults");
-    setTimeout(() => setActionMessage(null), 2500);
   };
 
-  // Keyboard shortcut handler inside Settings (⌘W to close, ⌘, to keep, Esc to close, Left/Right arrow to cycle menu tabs)
+  // Keyboard shortcut handler inside Settings (⌘W to close, ⌘, to keep, Esc to close, ⌘1–4 for sections)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't intercept while recording a shortcut or editing an alias
@@ -543,25 +496,39 @@ export default function SettingsApp() {
         e.preventDefault();
         return;
       }
-      // Pane switcher shortcuts: ⌘1, ⌘2, ⌘3, ⌘4
-      if (isCmd && e.key === "1") {
+      if (isCmd && e.key.toLowerCase() === "f" && activePane === "commands" && !applyingUpdate) {
         e.preventDefault();
-        handlePaneChange("general");
-      } else if (isCmd && e.key === "2") {
-        e.preventDefault();
-        handlePaneChange("commands");
-      } else if (isCmd && e.key === "3") {
-        e.preventDefault();
-        handlePaneChange("storage");
-      } else if (isCmd && e.key === "4") {
-        e.preventDefault();
-        handlePaneChange("about");
+        const search = commandSearchRef.current;
+        search?.focus();
+        search?.select();
+        return;
       }
+      const pane = settingsPanes[Number(e.key) - 1];
+      if (isCmd && pane && !applyingUpdate) {
+        e.preventDefault();
+        if (headerRef.current?.contains(document.activeElement)) {
+          headerRef.current.querySelectorAll<HTMLButtonElement>(".settings-sidebar-item")[Number(e.key) - 1]?.focus();
+        }
+        handlePaneChange(pane.id);
+        return;
+      }
+
+      // Let controls handle Space, navigation, and text editing themselves.
+      if (activePane !== "commands" || applyingUpdate || isCmd || e.altKey ||
+          e.defaultPrevented || e.isComposing || e.key === " " || Array.from(e.key).length !== 1) return;
+      if (e.target instanceof HTMLElement &&
+          (e.target.isContentEditable || e.target.closest("input, textarea, select"))) return;
+
+      const search = commandSearchRef.current;
+      if (!search || document.activeElement === search) return;
+      e.preventDefault();
+      search.focus({ preventScroll: true });
+      filterCommands(search.value + e.key);
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [activePane, recordingCommandId, editingAliasId]);
+  }, [activePane, recordingCommandId, editingAliasId, applyingUpdate]);
 
   // Synchronize Theme Changes
   const handleThemeModeChange = (mode: ThemeMode) => {
@@ -647,7 +614,6 @@ export default function SettingsApp() {
       }
       await exportAllNotesFromDb();
       setActionMessage(`Exported ${stats.notes_count} note(s) to Downloads/rayNote_Exports.`);
-      setTimeout(() => setActionMessage(null), 3500);
     } catch (err) {
       console.error(err);
       setActionMessage("Export failed.");
@@ -663,7 +629,6 @@ export default function SettingsApp() {
       setClearAgreed(false);
       loadStorageStats();
       setActionMessage("All notes moved to Trash.");
-      setTimeout(() => setActionMessage(null), 3000);
 
     } catch (err) {
       console.error(err);
@@ -683,65 +648,60 @@ export default function SettingsApp() {
     }),
   })).filter((section) => section.matches.length > 0) : [];
 
+  const handleWindowControl = async (action: "close" | "minimize" | "fullscreen") => {
+    try {
+      if (action === "close") {
+        await closeSettingsWindow();
+      } else {
+        const settings = getCurrentWindow();
+        if (action === "minimize") {
+          await settings.minimize();
+          // An accessory window can decline miniaturization after leaving fullscreen.
+          // Keep the same webview alive so reopening Settings restores its current pane.
+          if (!(await settings.isMinimized())) await settings.hide();
+        } else {
+          await settings.setFullscreen(!(await settings.isFullscreen()));
+        }
+      }
+    } catch (error) {
+      console.error("Settings window action failed", action, error);
+      setActionMessage("Unable to change the Settings window. Please try again.");
+    }
+  };
+
   return (
     <div className="settings-window-root">
-      <header ref={headerRef} className="settings-header-bar" data-tauri-drag-region>
-        <div className="settings-header-left" data-tauri-drag-region>
-          <button
-            type="button"
-            onClick={closeSettingsWindow}
-            className="settings-close-button"
-            title="Close Settings (⌘W)"
-            aria-label="Close Settings"
-          >
-            <span className="settings-close-dot"><X size={11} strokeWidth={2.8} aria-hidden="true" /></span>
+      <header ref={headerRef} className="settings-header-bar" onMouseDown={startWindowDrag}>
+        <div className="settings-header-left">
+          <button type="button" className="settings-window-control" aria-label="Close Settings"
+            title="Close Settings (⌘W)" onClick={() => handleWindowControl("close")}>
+            <span className="settings-light settings-close-dot"><X size={10} strokeWidth={3} aria-hidden="true" /></span>
           </button>
-          <span className="flex min-w-0 items-center gap-1.5" data-tauri-drag-region>
-            <img src="/app-icon.png" className="size-6 shrink-0 pointer-events-none" alt="" />
-            <span data-tauri-drag-region>rayNote</span>
-          </span>
+          <button type="button" className="settings-window-control" aria-label="Minimize Settings"
+            title="Minimize Settings" onClick={() => handleWindowControl("minimize")}>
+            <span className="settings-light minimize"><Minus size={11} strokeWidth={3} aria-hidden="true" /></span>
+          </button>
+          <button type="button" className="settings-window-control" aria-label="Toggle Full Screen"
+            title="Toggle Full Screen" onClick={() => handleWindowControl("fullscreen")}>
+            <span className="settings-light fullscreen"><Maximize2 size={9} strokeWidth={3} aria-hidden="true" /></span>
+          </button>
         </div>
-        <div className="settings-pane-heading" data-tauri-drag-region>
-          <h1 id="settings-pane-title" data-tauri-drag-region>{SETTINGS_PANES[activePane].label}</h1>
-        </div>
+        <SettingsNavigation active={activePane} onChange={applyingUpdate ? undefined : handlePaneChange} />
       </header>
 
-      <nav className="settings-sidebar" aria-label="Settings sections" inert={applyingUpdate}>
-        {(Object.keys(SETTINGS_PANES) as SettingsPane[]).map(pane => {
-          const { label, icon: Icon, tone } = SETTINGS_PANES[pane];
-          return (
-            <button
-              key={pane}
-              type="button"
-              className="settings-sidebar-item"
-              aria-current={activePane === pane ? "page" : undefined}
-              onClick={() => handlePaneChange(pane)}
-            >
-              <span className={`settings-sidebar-icon ${tone}`}><Icon size={13} strokeWidth={2.35} aria-hidden="true" /></span>
-              {label}
-            </button>
-          );
-        })}
-      </nav>
-
+      <h1 className="settings-window-title" onMouseDown={startWindowDrag}>Settings</h1>
       <main ref={contentRef} className="settings-body-content" aria-labelledby="settings-pane-title" inert={applyingUpdate && activePane !== "about"}>
-        {actionMessage && (
-          <div className="settings-action-banner" role="status">
-            <span>{actionMessage}</span>
-          </div>
-        )}
-
         {/* ─── PANE 1: GENERAL ─── */}
         {activePane === "general" && (
           <div className="settings-pane-content">
             <h2 className="settings-section-title">Appearance</h2>
-            <div className="settings-card">
+            <div {...updateGlass} className="settings-card">
               <div className="settings-row settings-appearance-row">
                 <div className="settings-row-text">
                   <div className="settings-row-title" id="settings-color-mode">Color Mode</div>
                 </div>
-                <div className="settings-row-action w-full">
-                  <div className="grid w-full max-w-[26rem] grid-cols-3 gap-3" role="group" aria-labelledby="settings-color-mode">
+                <div className="settings-row-action">
+                  <div className="grid grid-cols-3 gap-3" role="group" aria-labelledby="settings-color-mode">
                     {APPEARANCE_OPTIONS.map(({ value, label }) => (
                       <button
                         key={value}
@@ -751,7 +711,10 @@ export default function SettingsApp() {
                         onClick={() => handleThemeModeChange(value)}
                       >
                         <AppearancePreview mode={value} />
-                        <span>{label}</span>
+                        <span className="relative">
+                          {themeMode === value && <Check aria-hidden="true" className="absolute right-full top-0.5 mr-0.5" size={12} strokeWidth={2.5} />}
+                          {label}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -764,9 +727,6 @@ export default function SettingsApp() {
               <div className="settings-row">
                 <div className="settings-row-text">
                   <div className="settings-row-title">Accent Theme</div>
-                  <div className="settings-row-desc">
-                    Choose the accent color for rayNote controls.
-                  </div>
                 </div>
                 <div className="settings-row-action">
                   <div className="settings-accent-palette-grid">
@@ -796,23 +756,24 @@ export default function SettingsApp() {
               <div className="settings-row">
                 <div className="settings-row-text">
                   <div className="settings-row-title">Editor Typography</div>
-                  <div className="settings-row-desc">
-                    Choose the font used in notes.
-                  </div>
                 </div>
                 <div className="settings-row-action">
-                  <select
-                    className="settings-select-input"
-                    aria-label="Editor Typography"
-                    value={fontFamily}
-                    onChange={(e) => handleFontChange(e.target.value)}
-                  >
-                    {FONT_OPTIONS.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="settings-font-picker">
+                    <select
+                      className="settings-select-input"
+                      aria-label="Editor Typography"
+                      value={fontFamily}
+                      style={{ fontFamily: FONT_OPTIONS.find(font => font.id === fontFamily)?.family }}
+                      onChange={(e) => handleFontChange(e.target.value)}
+                    >
+                      {FONT_OPTIONS.map(font => (
+                        <option key={font.id} value={font.id} style={{ fontFamily: font.family }}>
+                          {font.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronsUpDown size={14} strokeWidth={2} aria-hidden="true" />
+                  </div>
                 </div>
               </div>
 
@@ -845,6 +806,8 @@ export default function SettingsApp() {
                       value={textOpacity}
                       onChange={(e) => handleTextOpacityChange(Number(e.target.value))}
                       className="settings-range-slider"
+                      style={{ "--slider-fill": `${(textOpacity - 50) * 2}%` } as React.CSSProperties}
+                      aria-valuetext={`${textOpacity}%`}
                       aria-label="Text Opacity"
                     />
                     <span className="settings-opacity-display">
@@ -856,7 +819,7 @@ export default function SettingsApp() {
             </div>
 
             <h2 className="settings-section-title">Note Window</h2>
-            <div className="settings-card">
+            <div {...updateGlass} className="settings-card">
               <div className="settings-glass-clarity">
                 <GlassClaritySlider label="Note Window Liquid Glass" description="Adjusts the transparency of the note window." />
               </div>
@@ -871,9 +834,6 @@ export default function SettingsApp() {
                       <div className="settings-row-text">
                         <div className="settings-row-title" id={`zoom-${mode}`}>
                           {title}
-                        </div>
-                        <div className="settings-row-desc">
-                          {mode === "fullscreen" ? "Adjust note zoom in full screen." : "Adjust note zoom in a regular window."}
                         </div>
                       </div>
                       <div className="settings-row-action">
@@ -916,13 +876,13 @@ export default function SettingsApp() {
             </div>
 
             <h2 className="settings-section-title">Behavior</h2>
-            <div className="settings-card">
+            <div {...updateGlass} className="settings-card">
               {/* Show Menu Bar Icon */}
               <div className="settings-row">
                 <div className="settings-row-text">
                   <div className="settings-row-title">Show Menu Bar Icon</div>
                   <div className="settings-row-desc">
-                    Display the rayNote icon in the macOS menu bar for quick notes, settings, and options.
+                    Open notes and Settings from the menu bar.
                   </div>
                 </div>
                 <div className="settings-row-action">
@@ -945,7 +905,7 @@ export default function SettingsApp() {
                 <div className="settings-row-text">
                   <div className="settings-row-title">Escape Key Loses Focus</div>
                   <div className="settings-row-desc">
-                    When enabled, pressing Escape in Notes makes the window lose focus instead of hiding.
+                    Keep the note visible when you press Escape.
                   </div>
                 </div>
                 <div className="settings-row-action">
@@ -967,16 +927,19 @@ export default function SettingsApp() {
 
         {/* ─── PANE 2: COMMANDS & SHORTCUTS (Unified Raycast Style) ─── */}
         {activePane === "commands" && (
-          <div className="settings-pane-content">
-            <div className="settings-aliases-toolbar">
+          <div className="settings-pane-content settings-commands-pane">
+            <div {...updateGlass} className="settings-aliases-toolbar">
               <div className="settings-aliases-search-box">
                 <Search size={13} className="settings-aliases-search-icon" />
                 <input
                   type="text"
-                  placeholder="Filter commands, aliases, or shortcuts…"
+                  ref={commandSearchRef}
+                  placeholder="Filter commands…"
                   aria-label="Filter commands, aliases, or shortcuts"
+                  aria-keyshortcuts="Meta+f"
+                  title="Filter commands (⌘F)"
                   value={aliasSearch}
-                  onChange={(e) => setAliasSearch(e.target.value)}
+                  onChange={(e) => filterCommands(e.target.value)}
                   className="settings-aliases-search-input"
                   spellCheck={false}
                   autoComplete="off"
@@ -984,7 +947,7 @@ export default function SettingsApp() {
                 {aliasSearch && (
                   <button
                     type="button"
-                    onClick={() => setAliasSearch("")}
+                    onClick={() => filterCommands("")}
                     className="settings-aliases-search-clear"
                     title="Clear filter"
                   >
@@ -1007,7 +970,7 @@ export default function SettingsApp() {
             <div className="settings-aliases-hint-bar">
               <Command size={12} className="settings-aliases-hint-icon" />
               <span>
-                Select an alias or shortcut to edit it. The checkmark turns a shortcut on or off.
+                Click an alias or shortcut to edit it. Tick to enable.
               </span>
             </div>
 
@@ -1016,7 +979,7 @@ export default function SettingsApp() {
                 <Search size={21} aria-hidden="true" />
                 <h2>No matching commands</h2>
                 <p>Try a command name, alias, or shortcut.</p>
-                <button type="button" className="settings-action-btn" onClick={() => setAliasSearch("")}>Clear Filter</button>
+                <button type="button" className="settings-action-btn" onClick={() => filterCommands("")}>Clear Filter</button>
               </div>
             )}
             {commandSections.map(({ title, category, icon: Icon, matches }) => (
@@ -1062,6 +1025,7 @@ export default function SettingsApp() {
                                     }}
                                     onBlur={() => handleSaveAlias(cmd.id, editingAliasValue)}
                                     placeholder="alias…"
+                                    aria-label={`Alias for ${cmd.title}`}
                                     className="settings-alias-input"
                                     spellCheck={false}
                                     autoComplete="off"
@@ -1165,39 +1129,18 @@ export default function SettingsApp() {
         {activePane === "storage" && (
           <div className="settings-pane-content">
             <h2 className="settings-section-title">On This Mac</h2>
-            <dl className="settings-card settings-storage-stats">
+            <dl {...updateGlass} className="settings-card settings-storage-stats">
               <div>
                 <dt><FileText size={15} aria-hidden="true" />Total Notes</dt>
                 <dd>{storageStats?.notes_count.toLocaleString() ?? "—"}</dd>
               </div>
               <div>
-                <dt><Database size={15} aria-hidden="true" />Database Size</dt>
+                <dt><HardDrive size={15} aria-hidden="true" />Space Used</dt>
                 <dd>{storageStats ? databaseSizeFormatter.format(storageStats.size_bytes / 1_000_000) : "—"}</dd>
               </div>
             </dl>
-            <h2 className="settings-section-title">Files & Export</h2>
-            <div className="settings-card">
-              <div className="settings-row">
-                <div className="settings-row-text">
-                  <div className="settings-row-title">SQLite Database Storage</div>
-                  <div className="settings-row-desc">
-                    Reveal the folder that holds your local rayNote database.
-                  </div>
-                </div>
-                <div className="settings-row-action">
-                  <button
-                    type="button"
-                    className="settings-action-btn"
-                    onClick={openAppDataFolder}
-                  >
-                    <FolderOpen size={13} />
-                    <span>Open in Finder</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="settings-card-divider" />
-
+            <h2 className="settings-section-title">Export</h2>
+            <div {...updateGlass} className="settings-card">
               <div className="settings-row">
                 <div className="settings-row-text">
                   <div className="settings-row-title">Export All Notes</div>
@@ -1222,9 +1165,9 @@ export default function SettingsApp() {
             <div className="settings-card danger-card">
               <div className="settings-row">
                 <div className="settings-row-text">
-                  <div className="settings-row-title danger-title">Danger Zone</div>
+                  <div className="settings-row-title danger-title">Move All Notes to Trash</div>
                   <div className="settings-row-desc">
-                    Move all notes to Trash. You can restore them from Actions → Open Trash.
+                    Restore trashed notes from Actions → Open Trash.
                   </div>
                 </div>
                 <div className="settings-row-action">
@@ -1276,42 +1219,20 @@ export default function SettingsApp() {
         {/* About */}
         {activePane === "about" && (
           <div className="settings-pane-content">
-            <div className="settings-card settings-about">
+            <div {...updateGlass} className="settings-card settings-about">
               <img src="/app-icon.png" alt="" width={76} height={76} />
               <div>
-                <h2>rayNote</h2>
+                <h2>RayNote</h2>
                 {update?.installedVersion && <p>Version {update.installedVersion}</p>}
-                <p className="settings-about-platform">
-                  {appArchitecture ? `macOS ${appArchitecture}` : "macOS"}
-                </p>
               </div>
             </div>
             <SoftwareUpdates status={update?.status} />
-            <ResourceUsage />
-            <div className="settings-card">
-              <div className="settings-row">
-                <div className="settings-row-text">
-                  <div className="settings-row-title">Architecture</div>
-                  <div className="settings-row-desc">
-                    Notes are stored locally in SQLite. The note editor and Settings run in separate macOS windows.
-                  </div>
-                </div>
-              </div>
-
-              <div className="settings-card-divider" />
-
-              <div className="settings-row">
-                <div className="settings-row-text">
-                  <div className="settings-row-title">Tech Stack</div>
-                  <div className="settings-row-desc">
-                    Tauri 2, Rust, SQLite, React 19, and TipTap
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
         )}
       </main>
+      <div className="settings-action-banner" role="status" aria-atomic="true">
+        {notice && <span>{notice.text}</span>}
+      </div>
     </div>
   );
 }
