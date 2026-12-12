@@ -1,10 +1,17 @@
+import { useEffect, useState } from "react";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../lib/storage";
 import { Editor } from "../editor/Editor";
-import { FileText, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { SwitchConflictInfo } from "./SwitchConflictModal";
+
+import { Onboarding } from "./Onboarding";
+
+const welcomeKey = "raynote_welcome_completed";
 
 interface NoteEditorProps {
   noteId: string | null;
   hasNotes?: boolean;
+  createCommand?: { enabled: boolean; hotkey: string };
   onNewNote?: () => void;
   content?: string | null;
   noteTitle?: string;
@@ -27,6 +34,7 @@ interface NoteEditorProps {
 export function NoteEditor({
   noteId,
   hasNotes,
+  createCommand,
   onNewNote,
   content,
   noteTitle,
@@ -45,32 +53,42 @@ export function NoteEditor({
   onCloseFind,
   onNavigateToNote,
 }: NoteEditorProps) {
+  const [hasUsedNotes, setHasUsedNotes] = useState(() => safeLocalStorageGetItem(welcomeKey) === "1");
+
+  function finishWelcome() {
+    safeLocalStorageSetItem(welcomeKey, "1");
+    setHasUsedNotes(true);
+  }
+
+  useEffect(() => {
+    if (hasNotes && !hasUsedNotes) finishWelcome();
+  }, [hasNotes, hasUsedNotes]);
+
+  if (!noteId && hasNotes === false && !hasUsedNotes && onNewNote) {
+    return <Onboarding onCreate={onNewNote} onSkip={finishWelcome} />;
+  }
+
   if (!noteId) {
     const emptyLibrary = hasNotes === false;
     return (
       <div className="note-empty-state flex flex-1 min-h-0 min-w-0 flex-col overflow-y-auto overflow-x-hidden">
-        <div className="note-empty-content flex w-full max-w-xs shrink-0 flex-col items-center gap-3 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-[var(--btn-liquid-bg)] border border-[var(--btn-liquid-border)] flex items-center justify-center">
-            <FileText aria-hidden="true" size={22} className="text-[var(--text-muted)]" />
-          </div>
-          <div className="flex flex-col gap-1">
-            <h1 className="text-[var(--text-primary)] text-[16px] font-semibold">
-              {emptyLibrary ? "Your notes start here" : "No note open"}
-            </h1>
-            <p className="text-[var(--text-muted)] text-[12px]">
-              {emptyLibrary ? "Create your first note to get started." : "Open an existing note or create a new one."}
-            </p>
-          </div>
+        <div className="note-empty-content flex w-full max-w-xs shrink-0 flex-col items-center text-center">
+          <img className="note-empty-art" src="/blank-note.svg" alt="" width="160" height="128" draggable={false} />
+          <h1 className="text-[23px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {emptyLibrary ? "What’s on your mind?" : "No note open"}
+          </h1>
+          <p className="mt-1 text-[13px] leading-5 text-[var(--text-secondary)]">
+            {emptyLibrary ? "Notes save automatically on this Mac." : "Open an existing note or create a new one."}
+          </p>
           {onNewNote && (
-            <button type="button" className="liquid-btn note-empty-create gap-1.5 text-[13px] font-medium" onClick={onNewNote}>
-              <Plus aria-hidden="true" size={14} />
+            <button type="button" className="tour-primary note-empty-create" onClick={onNewNote}>
+              <Plus aria-hidden="true" size={17} />
               New note
+              {createCommand?.enabled && createCommand.hotkey && (
+                <kbd className="note-empty-shortcut">{createCommand.hotkey}</kbd>
+              )}
             </button>
           )}
-          <p className="flex flex-wrap items-center justify-center gap-1.5 text-[var(--text-muted)] text-[11px]">
-            <span>Or press</span>
-            <kbd className="note-empty-shortcut whitespace-nowrap text-[var(--text-primary)]">⌘ N</kbd>
-          </p>
         </div>
       </div>
     );

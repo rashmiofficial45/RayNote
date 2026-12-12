@@ -162,6 +162,7 @@ function App() {
   const clearingNotesRef = useRef<Promise<void> | null>(null);
   const deletingNoteRef = useRef<string | null>(null);
 
+  const [libraryUnavailable, setLibraryUnavailable] = useState(false);
   const [isBootReady, setIsBootReady] = useState(false);
   const [startupRouteResolved, setStartupRouteResolved] = useState(false);
   const [initialDocument, setInitialDocument] = useState<{ id: string; loaded: boolean } | null>(null);
@@ -969,8 +970,12 @@ function App() {
    * 4. If an unsaved snapshot refers to a missing note row, recovers it as a new note.
    */
   const loadNotes = async () => {
+    setLibraryUnavailable(false);
     try {
-      const recents = await getRecentNotes(30);
+      const recents = await getRecentNotes(30).catch(error => {
+        setLibraryUnavailable(true);
+        throw error;
+      });
       setRecentNotes(recents);
       safeLocalStorageSetItem(STORAGE_KEYS.CACHED_NOTES, JSON.stringify(recents.slice(0, 30)));
 
@@ -1206,8 +1211,10 @@ function App() {
    * 2. Sets the initial content in memory cache.
    * 3. Prepends the summary to the note list and selects it immediately.
    */
+  const creatingNote = useRef(false);
   const handleNewNote = useCallback(async () => {
-    if (exitingRef.current) return;
+    if (exitingRef.current || creatingNote.current) return;
+    creatingNote.current = true;
     try {
       const note = await createNote();
       noteCache.set(note.id, note.content, note.updated_at, note.title, 0);
@@ -1219,14 +1226,22 @@ function App() {
         updated_at: note.updated_at,
         is_pinned: note.is_pinned,
       };
-      setActiveNoteSummary(summary);
-      const freshRecents = await getRecentNotes(30);
-      setRecentNotes(freshRecents);
-      safeLocalStorageSetItem(STORAGE_KEYS.CACHED_NOTES, JSON.stringify(freshRecents));
+      // A successful insert is usable even if refreshing the recent list fails.
+      try {
+        const freshRecents = await getRecentNotes(30);
+        setRecentNotes(freshRecents);
+        safeLocalStorageSetItem(STORAGE_KEYS.CACHED_NOTES, JSON.stringify(freshRecents));
+      } catch (error) {
+        console.warn("Could not refresh recent notes:", error);
+        setRecentNotes(previous => [summary, ...previous.filter(item => item.id !== note.id)].slice(0, 30));
+      }
       handleSelectNote(note.id, summary);
       showToast("New note created", <Plus size={14} />);
     } catch (err) {
       console.error("Failed to create note:", err);
+      showToast("Could not create a note. Please try again.", <AlertTriangle size={14} />);
+    } finally {
+      creatingNote.current = false;
     }
   }, [handleSelectNote, showToast]);
 
@@ -1380,7 +1395,7 @@ function App() {
       flushPendingTitle();
       cachedNotesWriterRef.current.flush();
     }, () => {
-      if (clearingNotesRef.current || deletingNoteRef.current ||
+      if (creatingNote.current || clearingNotesRef.current || deletingNoteRef.current ||
           (selectedNoteIdRef.current && getEditorNoteId() !== selectedNoteIdRef.current)) {
         throw new Error("A note is still loading or being moved");
       }
@@ -1578,7 +1593,7 @@ function App() {
   }, [activeNote, notes]);
 
   const handleClearAllNotes = useCallback((): Promise<void> => {
-    if (exitingRef.current) return Promise.reject(new Error("rayNote is preparing to close."));
+    if (exitingRef.current) return Promise.reject(new Error("RayNote is preparing to close."));
     if (clearingNotesRef.current) return clearingNotesRef.current;
     if (deletingNoteRef.current) return Promise.reject(new Error("A note is being deleted. Please try again."));
     setIsClearingNotes(true);
@@ -2287,13 +2302,14 @@ function App() {
       )}
 
       <TitleBar
+        hasActiveNote={!!activeNoteId}
         updateIndicator={updateNotice.version && !updateNotice.showBanner
           ? { version: updateNotice.version, onView: viewSoftwareUpdate }
           : undefined}
         isFullscreen={isFullscreen}
         readOnly={activeNoteId !== null && readOnlyNoteId === activeNoteId}
         onToggleFullscreen={toggleFullscreen}
-        title={activeNote ? getNoteTitle(activeNote.title, activeNote.preview) : "rayNote"}
+        title={activeNote ? getNoteTitle(activeNote.title, activeNote.preview) : ""}
         onNewNote={handleNewNote}
         onOpenCommandPalette={() => handleOpenCommandPalette("actions")}
         onOpenSmartSearch={handleOpenSmartSearch}
@@ -2321,7 +2337,7 @@ function App() {
               </div>
             </div>
             <p className="drop-prompt-desc">
-              Would you like to import this Markdown document into your rayNote notes or just view it?
+              Would you like to import this Markdown document into your RayNote notes or just view it?
             </p>
             <div className="drop-prompt-actions">
               <button
@@ -2353,7 +2369,7 @@ function App() {
                 <Upload size={16} />
                 <div className="btn-text-block">
                   <span className="btn-main-label">Upload to Notes</span>
-                  <span className="btn-sub-label">Save into rayNote notes database</span>
+                  <span className="btn-sub-label">Save into RayNote notes database</span>
                 </div>
               </button>
             </div>
@@ -2379,27 +2395,38 @@ function App() {
             Could not open this note. Press ⌘P to choose another note.
           </p>
         )}
-        <NoteEditor
-          key={editorReloadKey}
-          noteId={activeNoteId}
-          hasNotes={isBootReady ? notes.length > 0 : undefined}
-          onNewNote={handleNewNote}
-          noteTitle={activeNote?.title || ""}
-          onSetTitle={handleSetTitle}
-          onReadOnlyNoteChange={setReadOnlyNoteId}
-          onUpdate={handleUpdateNote}
-          onRecoverOrphan={handleRecoverOrphan}
-          onSwitchFailed={handleSwitchFailed}
-          onSwitchConflict={(info) => setSwitchConflict(info)}
-          onInitialDocumentSettled={initialViewReady.current ? undefined : handleInitialDocument}
-          discardedNoteId={discardedNoteId}
-          zoomLevel={zoomLevel}
-          isFullscreen={isFullscreen}
-          showBlockControls={isFullscreen && !visiblePanel && !hasBlockingDialog && !moveToTrash}
-          isFindOpen={visiblePanel === "find"}
-          onCloseFind={closeFind}
-          onNavigateToNote={handleSelectNote}
-        />
+        {libraryUnavailable && !activeNoteId ? (
+          <div className="note-empty-state flex flex-1 flex-col items-center justify-center gap-3 text-center">
+            <p role="alert">RayNote couldn’t load your notes.</p>
+            <button type="button" className="liquid-btn note-empty-create" onClick={() => {
+              setIsLoading(true);
+              void loadNotes();
+            }}>Try again</button>
+          </div>
+        ) : (
+          <NoteEditor
+            createCommand={commandsConfig.find(command => command.id === "create")}
+            key={editorReloadKey}
+            noteId={activeNoteId}
+            hasNotes={isBootReady ? notes.length > 0 : undefined}
+            onNewNote={handleNewNote}
+            noteTitle={activeNote?.title || ""}
+            onSetTitle={handleSetTitle}
+            onReadOnlyNoteChange={setReadOnlyNoteId}
+            onUpdate={handleUpdateNote}
+            onRecoverOrphan={handleRecoverOrphan}
+            onSwitchFailed={handleSwitchFailed}
+            onSwitchConflict={(info) => setSwitchConflict(info)}
+            onInitialDocumentSettled={initialViewReady.current ? undefined : handleInitialDocument}
+            discardedNoteId={discardedNoteId}
+            zoomLevel={zoomLevel}
+            isFullscreen={isFullscreen}
+            showBlockControls={isFullscreen && !visiblePanel && !hasBlockingDialog && !moveToTrash}
+            isFindOpen={visiblePanel === "find"}
+            onCloseFind={closeFind}
+            onNavigateToNote={handleSelectNote}
+          />
+        )}
       </div>
 
 

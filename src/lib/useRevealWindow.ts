@@ -10,7 +10,7 @@ export function useRevealWindow(ready: boolean): void {
     requested.current = true;
     invoke("reveal_ready_window").catch((error: unknown) => {
       requested.current = false;
-      console.error("Could not reveal rayNote window:", error);
+      console.error("Could not reveal RayNote window:", error);
     });
   }, [ready]);
 }

@@ -32,6 +32,28 @@ describe('App library and selection regressions', () => {
     vi.spyOn(db, 'registerPanelHideHandler').mockReturnValue(undefined);
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); noteCache.clear(); localStorage.clear(); });
+  it('offers retry instead of onboarding when the library could not be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(db.getRecentNotes).mockRejectedValueOnce(new Error('read failed'));
+    await act(async () => root.render(<App />));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('couldn’t load');
+    expect(host.querySelector('[data-note]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('.note-empty-create')!.click());
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(state.editor.hasNotes).toBe(false);
+  });
+
+  it('opens a new note once even when the recents refresh fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const create = vi.spyOn(db, 'createNote').mockResolvedValue({ ...summary('first'), content: '' });
+    await act(async () => root.render(<App />));
+    vi.mocked(db.getRecentNotes).mockRejectedValueOnce(new Error('refresh failed'));
+    await act(async () => { await Promise.all([state.editor.onNewNote(), state.editor.onNewNote()]); });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(state.editor.noteId).toBe('first');
+    expect(state.editor.hasNotes).toBe(true);
+  });
+
   it('ignores a slow cache miss after switching to a cached note', async () => {
     let resolve!: (note: db.Note) => void;
     vi.spyOn(db, 'getNote').mockReturnValue(new Promise(r => { resolve = r; }));
