@@ -41,6 +41,22 @@ describe("TitleBar UI Component", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps commands available without showing note-only actions during onboarding", () => {
+    localStorage.setItem("notefast_commands_config", JSON.stringify([{ id: "search", enabled: false }]));
+    try {
+      act(() => root.render(
+        <TitleBar title="RayNote" hasActiveNote={false} onNewNote={vi.fn()}
+          onOpenCommandPalette={vi.fn()} onDuplicateNote={vi.fn()}
+          onDeleteNote={vi.fn()} onCopyMarkdown={vi.fn()} />
+      ));
+      expect(container.querySelector(".copy-md-btn, .delete-btn")).toBeNull();
+      expect(container.querySelector(".title-text-content")).toBeNull();
+      expect(container.querySelector(".command-palette-btn")?.getAttribute("title")).toBe("Command Palette");
+    } finally {
+      localStorage.removeItem("notefast_commands_config");
+    }
+  });
+
   it("renders note title correctly", () => {
     act(() => {
       root.render(

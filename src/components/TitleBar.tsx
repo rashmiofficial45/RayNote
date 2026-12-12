@@ -10,6 +10,7 @@ import { UpdateIndicator } from "./UpdateBanner";
 
 interface TitleBarProps {
   title: string;
+  hasActiveNote?: boolean;
   readOnly?: boolean;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
@@ -27,6 +28,7 @@ interface TitleBarProps {
 
 export function TitleBar({
   title,
+  hasActiveNote = true,
   readOnly = false,
   isFullscreen = false,
   onToggleFullscreen,
@@ -43,13 +45,8 @@ export function TitleBar({
   const [commandsConfig, setCommandsConfig] = useState<CommandRow[]>(getStoredCommandsConfig);
   const storeTitle = useNoteTitle();
   const saveStatus = useSaveStatus();
-  const rawTitle = storeTitle !== null ? storeTitle : title;
-  const displayTitle =
-    rawTitle !== undefined && rawTitle.trim() !== ""
-      ? rawTitle
-      : rawTitle === ""
-        ? "Untitled"
-        : "rayNote";
+  const rawTitle = storeTitle ?? title;
+  const displayTitle = rawTitle.trim() ? rawTitle : "Untitled";
 
   // Auto-reflect shortcut updates across the entire app
   useEffect(() => {
@@ -60,11 +57,10 @@ export function TitleBar({
     });
   }, []);
 
-  const copyMarkdownHotkey = getCommandHotkey(commandsConfig, "copy_markdown", "⇧⌘C").hotkey;
-  const deleteHotkey = getCommandHotkey(commandsConfig, "delete", "⇧⌘⌫").hotkey;
-  const commandPaletteHotkey = getCommandHotkey(commandsConfig, "search", "⌘K").hotkey;
-  const hideHotkey = getCommandHotkey(commandsConfig, "hide", "⌘W").hotkey;
-  const fullscreenHotkey = getCommandHotkey(commandsConfig, "toggle_fullscreen", "⌃F").hotkey;
+  function shortcutHint(id: string) {
+    const { enabled, hotkey } = getCommandHotkey(commandsConfig, id);
+    return enabled && hotkey ? ` (${hotkey})` : "";
+  }
 
 
   // Native drag on mousedown (skip if clicking buttons or the command menu)
@@ -197,6 +193,7 @@ export function TitleBar({
   return (
     <div
       ref={titleBarRef}
+      data-empty={!hasActiveNote || undefined}
       className={`title-bar ${isTitleBarHovered ? "is-hovered" : ""}`}
       data-window-draggable={canDragWindow ? "" : undefined}
       onMouseEnter={() => setIsTitleBarHovered(true)}
@@ -219,8 +216,8 @@ export function TitleBar({
         <button
           onClick={handleClose}
           className="close-btn-x"
-          title={`Hide (${hideHotkey})`}
-          aria-label="Hide rayNote"
+          title={`Hide${shortcutHint("hide")}`}
+          aria-label="Hide RayNote"
         >
           <svg
             width="11"
@@ -233,7 +230,7 @@ export function TitleBar({
           >
             <path
               d="M2 2L8 8M8 2L2 8"
-              stroke="#000000"
+              stroke="currentColor"
               strokeWidth="2.7"
               strokeLinecap="round"
             />
@@ -244,7 +241,7 @@ export function TitleBar({
             type="button"
             className="fullscreen-btn"
             onClick={onToggleFullscreen}
-            title={`${isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}${fullscreenHotkey ? ` (${fullscreenHotkey})` : ""}`}
+            title={`${isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}${shortcutHint("toggle_fullscreen")}`}
             aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
           >
             {isFullscreen ? (
@@ -263,14 +260,16 @@ export function TitleBar({
 
       {/* Center: Note title */}
       <div className="title-text flex items-center justify-center gap-2 min-w-0">
-        <div className="relative flex min-w-0">
-          {readOnly && (
-            <span className="title-read-only-icon" role="img" aria-label="Read-only note" title="Read-only note">
-              <PencilOff size={14} strokeWidth={2.75} className="size-3 text-red-500 min-[480px]:size-3.5" aria-hidden="true" />
-            </span>
-          )}
-          <span className="title-text-content">{displayTitle || "Untitled"}</span>
-        </div>
+        {hasActiveNote && (
+          <div className="relative flex min-w-0">
+            {readOnly && (
+              <span className="title-read-only-icon" role="img" aria-label="Read-only note" title="Read-only note">
+                <PencilOff size={14} strokeWidth={2.75} className="size-3 text-red-500 min-[480px]:size-3.5" aria-hidden="true" />
+              </span>
+            )}
+            <span className="title-text-content">{displayTitle}</span>
+          </div>
+        )}
         {updateIndicator && <UpdateIndicator {...updateIndicator} />}
         {saveStatus.isSaveBlocked && (
           <button
@@ -290,26 +289,30 @@ export function TitleBar({
 
       {/* Right: Copy Markdown + Delete + Command Palette (Direct Action) */}
       <div className="title-bar-right" role="group" aria-label="Note actions">
-        <button
-          className="title-bar-btn copy-md-btn"
-          onClick={onCopyMarkdown}
-          title={`Copy Note as Markdown (${copyMarkdownHotkey})`}
-          aria-label="Copy Note as Markdown"
-        >
-          <Copy size={20} strokeWidth={2.35} aria-hidden="true" />
-        </button>
-        <button
-          className="title-bar-btn delete-btn"
-          onClick={onDeleteNote}
-          title={`Move Note to Trash (${deleteHotkey})`}
-          aria-label="Move Note to Trash"
-        >
-          <Trash2 size={20} strokeWidth={2.35} aria-hidden="true" />
-        </button>
+        {hasActiveNote && (
+          <>
+            <button
+              className="title-bar-btn copy-md-btn"
+              onClick={onCopyMarkdown}
+              title={`Copy Note as Markdown${shortcutHint("copy_markdown")}`}
+              aria-label="Copy Note as Markdown"
+            >
+              <Copy size={20} strokeWidth={2.35} aria-hidden="true" />
+            </button>
+            <button
+              className="title-bar-btn delete-btn"
+              onClick={onDeleteNote}
+              title={`Move Note to Trash${shortcutHint("delete")}`}
+              aria-label="Move Note to Trash"
+            >
+              <Trash2 size={20} strokeWidth={2.35} aria-hidden="true" />
+            </button>
+          </>
+        )}
         <button
           className="title-bar-btn command-palette-btn"
           onClick={onOpenCommandPalette}
-          title={`Command Palette (${commandPaletteHotkey})`}
+          title={`Command Palette${shortcutHint("search")}`}
           aria-label="Command Palette"
         >
           <Command size={20} strokeWidth={2.35} aria-hidden="true" />

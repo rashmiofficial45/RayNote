@@ -83,6 +83,23 @@ describe("Fullscreen Shortcut & Hyper Key Integration", () => {
     expect(modalText).toContain("Hide Window (Run in Background)");
   });
 
+  it("filters by a complete shortcut and restores the list and focus on clear", () => {
+    act(() => root.render(<ShortcutsModal isOpen onClose={vi.fn()} />));
+    const input = container.querySelector("input")!;
+    const rows = () => container.querySelectorAll(".shortcut-row");
+    const count = rows().length;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " ⌘P ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(rows().length).toBeLessThan(count);
+    expect(container.textContent).toContain("Smart Search");
+    expect(container.querySelector("footer")?.textContent).toContain(String(rows().length));
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.click());
+    expect(rows()).toHaveLength(count);
+    expect(document.activeElement).toBe(input);
+  });
+
   it("splits hotkey with Hyper modifier into badge symbols", () => {
     expect(splitHotkeyToKeys("✦F")).toEqual(["✦", "F"]);
     expect(splitHotkeyToKeys("⌃F")).toEqual(["⌃", "F"]);
