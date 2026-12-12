@@ -1,23 +1,26 @@
+import { SettingsNavigation } from "../components/SettingsNavigation";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Command, Copy, Info, Moon, Sun, Trash2 } from "lucide-react";
+import { Command, Copy, Moon, Sun, Trash2 } from "lucide-react";
 import { SoftwareUpdates } from "../components/SoftwareUpdates";
 import { UpdateBanner, UpdateIndicator } from "../components/UpdateBanner";
 import { applyAccent, applyThemeMode, getStoredAccent } from "../lib/theme";
 import "./updatePreview.css";
 
-const VERSION = "0.1.2";
-const notes = "A compact update banner keeps new releases visible while you work.\nOpen Software Updates directly from the note window.";
+const VERSION = "0.1.3";
+const notes = "Meet the new RayNote icon and welcome tour.\nCreate a note more reliably, even if the recent notes list fails to refresh.";
 const choices = [
   { id: "available", label: "Available" },
   { id: "downloading", label: "Downloading" },
-  { id: "ready", label: "Ready to restart" },
+  { id: "verifying", label: "Verifying" },
+  { id: "installing", label: "Installing" },
   { id: "current", label: "Up to date" },
 ] as const;
 type Stage = typeof choices[number]["id"];
 const states = {
   available: { kind: "available", version: VERSION, notes },
   downloading: { kind: "downloading", version: VERSION, percent: 64 },
-  ready: { kind: "ready", version: VERSION, notes },
+  verifying: { kind: "verifying", version: VERSION },
+  installing: { kind: "installing", version: VERSION },
   current: { kind: "current" },
 } as const;
 
@@ -47,7 +50,7 @@ export default function UpdatePreview() {
     <main className="update-preview">
       <header className="update-preview-header">
         <div>
-          <p>rayNote development preview</p>
+          <p>RayNote development preview</p>
           <h1>Software updates</h1>
         </div>
         <div className="update-preview-theme" role="group" aria-label="Appearance">
@@ -97,26 +100,25 @@ export default function UpdatePreview() {
 
         <div className="settings-window-root update-preview-settings" ref={settingsRef} aria-label="Settings — About">
           <header className="settings-header-bar">
-            <div className="settings-header-left"><span className="update-preview-settings-dot" aria-hidden="true" /></div>
-            <div className="settings-pane-heading"><h1>About</h1></div>
-          </header>
-          <aside className="settings-sidebar" aria-label="Settings sections">
-            <div className="settings-sidebar-item" aria-current="page">
-              <span className="settings-sidebar-icon"><Info size={14} aria-hidden="true" /></span> About
+            <div className="settings-header-left" aria-hidden="true">
+              <span className="settings-light settings-close-dot" />
+              <span className="settings-light minimize" />
+              <span className="settings-light fullscreen" />
             </div>
-          </aside>
+            <SettingsNavigation active="about" />
+          </header>
+          <h2 className="settings-window-title">Settings</h2>
           <div className="settings-body-content">
             <div className="settings-pane-content">
               <div className="settings-card settings-about">
                 <img src="/app-icon.png" alt="" width={58} height={58} />
                 <div>
-                  <h2>rayNote</h2>
-                  <p>Version {stage === "current" ? VERSION : "0.1.1"}</p>
-                  <p className="settings-about-platform">macOS Apple Silicon</p>
+                  <h2>RayNote</h2>
+                  <p>Version {stage === "current" ? VERSION : "0.1.2"}</p>
                 </div>
               </div>
               <SoftwareUpdates status={states[stage]} onCheck={() => setStage("current")}
-                onUpdate={() => setStage(stage === "ready" ? "current" : "downloading")} />
+                onUpdate={() => setStage("downloading")} />
             </div>
           </div>
         </div>

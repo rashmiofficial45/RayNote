@@ -1,10 +1,11 @@
+import { updateGlass } from "./updateGlass";
 import { useState } from "react";
 import { ArrowDownToLine, CircleCheck, RotateCw } from "lucide-react";
 import { checkForAppUpdate, installAppUpdate, type UpdateStatus } from "../lib/appUpdates";
 
 const descriptions = {
-  unavailable: "Updates are unavailable in this build.",
-  idle: "Check for a new version of rayNote.",
+  unavailable: "Update checks are unavailable in this build.",
+  idle: "Check for a new version of RayNote.",
   checking: "Checking for updates…",
   current: "You’re up to date.",
 } as const;
@@ -30,7 +31,7 @@ export function SoftwareUpdates({
   let description: string;
   switch (status?.kind) {
     case "available":
-      description = `Version ${status.version} is ready to download. rayNote restarts after installing it.`;
+      description = `Version ${status.version} is ready to download. RayNote restarts after installing it.`;
       break;
     case "ready":
       description = `Version ${status.version} has been verified. Restart to finish the update.`;
@@ -64,7 +65,7 @@ export function SoftwareUpdates({
   }
 
   return (
-    <section id="software-updates" className="settings-card settings-software-update" aria-labelledby="software-updates-title">
+    <section {...updateGlass} id="software-updates" className="settings-card settings-software-update" aria-labelledby="software-updates-title">
       <div className="settings-row settings-software-update-row">
         <span className="settings-update-icon" aria-hidden="true"><Icon size={18} strokeWidth={2.1} /></span>
         <div className="settings-row-text">

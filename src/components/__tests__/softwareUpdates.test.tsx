@@ -3,9 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { safeOpenUrl } from "../../lib/linkUtils";
 import { SoftwareUpdates } from "../SoftwareUpdates";
 import { useUpdateNotifications, type UpdateStatus } from "../../lib/appUpdates";
 
+vi.mock("../../lib/linkUtils", () => ({ safeOpenUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
@@ -72,12 +74,24 @@ describe("Software Updates", () => {
     expect(host.querySelector("progress")).toBeNull();
   });
 
-  it("keeps an unconfigured build functional", async () => {
-    await renderStatus({ kind: "unavailable" });
+  it("keeps manual checks inside RayNote and shows the result before installation", async () => {
+    await renderStatus({ kind: "idle" });
+    await act(async () => host.querySelector("button")!.click());
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("check_for_app_update");
+    expect(safeOpenUrl).not.toHaveBeenCalled();
+    await renderStatus({ kind: "checking" });
+    expect(host.querySelector("button")?.disabled).toBe(true);
+    await renderStatus({ kind: "available", version: "0.2.0", notes: "New features" });
+    expect(host.querySelector("button")?.textContent).toBe("Update & Restart");
+    expect(host.querySelector("details p")?.textContent).toBe("New features");
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 
-    expect(host.querySelector('[role="status"]')?.textContent).toBe("Updates are unavailable in this build.");
-    expect(host.querySelector("button")).toBeNull();
-    expect(invoke).not.toHaveBeenCalled();
+  it("does not offer an external fallback if the updater is unavailable", async () => {
+    await renderStatus({ kind: "unavailable" });
+    expect(host.textContent).toContain("unavailable");
+    expect(host.querySelector("button, a")).toBeNull();
+    expect(safeOpenUrl).not.toHaveBeenCalled();
   });
 
   it("shows a failed IPC request and allows retry", async () => {
