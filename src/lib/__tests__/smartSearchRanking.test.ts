@@ -16,7 +16,7 @@ describe("Smart Search - Query Normalization & Tokenization", () => {
   });
 
   it("handles punctuation and symbol stripping", () => {
-    expect(normalizeQuery("rayNote: Feature Audit & Roadmap!")).toBe(
+    expect(normalizeQuery("RayNote: Feature Audit & Roadmap!")).toBe(
       "raynote feature audit roadmap"
     );
     expect(normalizeQuery("cache-eviction (v2.0)")).toBe("cache eviction v2 0");
@@ -112,7 +112,7 @@ describe("Smart Search - Multi-Tier Relevance Ranking", () => {
   it("4. Multi-word queries find documents regardless of word order", () => {
     const doc: CandidateDoc = {
       ...baseDoc,
-      title: "rayNote: Feature Audit & Performance Roadmap",
+      title: "RayNote: Feature Audit & Performance Roadmap",
     };
 
     const resOrdered = scoreDocumentCandidate("raynote performance", doc);

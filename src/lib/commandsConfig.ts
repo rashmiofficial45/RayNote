@@ -85,8 +85,8 @@ export const DEFAULT_COMMANDS: CommandRow[] = [
   { id: "settings", title: "Open Settings", hotkey: "⌘,", enabled: true, category: "commands" },
   { id: "hide", title: "Hide Window", hotkey: "⌘W", enabled: true, category: "commands" },
   { id: "toggle_fullscreen", title: "Toggle Fullscreen", hotkey: "⌃F", enabled: true, category: "commands" },
-  { id: "quit", title: "Quit rayNote", hotkey: "⌘Q", enabled: true, category: "commands" },
-  { id: "toggle", title: "rayNote (Toggle Notes)", hotkey: "⌘⇧Space", enabled: true, category: "commands" },
+  { id: "quit", title: "Quit RayNote", hotkey: "⌘Q", enabled: true, category: "commands" },
+  { id: "toggle", title: "RayNote (Toggle Notes)", hotkey: "⌘⇧Space", enabled: true, category: "commands" },
 
   // Text Formatting
   { id: "bold", title: "Bold", hotkey: "⌘B", enabled: true, category: "formatting" },
@@ -131,7 +131,7 @@ export function getStoredCommandsConfig(): CommandRow[] {
     return DEFAULT_COMMANDS.map((def) => {
       const found = parsed.find((p: any) => p && p.id === def.id);
       if (!found) return def;
-      const command = { ...def, ...found };
+      const command = { ...def, ...found, title: def.title };
       if (CLIPBOARD_COMMAND_IDS.some((id) => id === def.id)
           && (typeof command.hotkey !== "string" || !clipboardMenuShortcut(command.hotkey))) {
         command.hotkey = def.hotkey;

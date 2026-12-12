@@ -15,14 +15,14 @@ describe("Selection Behaviors & Hit-Testing Acceptance Suite", () => {
 
   describe("1. Single Click & Focus", () => {
     it("puts caret at mid-text and focuses editor", () => {
-      const editor = createTestEditor("<p>Hello world, testing rayNote</p>");
+      const editor = createTestEditor("<p>Hello world, testing RayNote</p>");
       editor.commands.setTextSelection(7); // right before 'world'
       expect(editor.state.selection.from).toBe(7);
       expect(editor.state.selection.to).toBe(7);
 
       // Typing inserts at the caret
       editor.commands.insertContent("beautiful ");
-      expect(editor.getText()).toBe("Hello beautiful world, testing rayNote");
+      expect(editor.getText()).toBe("Hello beautiful world, testing RayNote");
       editor.destroy();
     });
 

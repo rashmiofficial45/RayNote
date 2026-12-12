@@ -71,8 +71,8 @@ describe("Editor Context Menu Detection and Execution Utilities", () => {
   });
 
   it("detects link context when right-clicking a link mark", () => {
-    editor.commands.setContent('<p>Check <a href="https://raynote.app">rayNote</a> today</p>');
-    // Position inside "rayNote" (e.g. pos 8)
+    editor.commands.setContent('<p>Check <a href="https://raynote.app">RayNote</a> today</p>');
+    // Position inside "RayNote" (e.g. pos 8)
     editor.commands.setTextSelection(8);
     vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 8, inside: 8 });
 

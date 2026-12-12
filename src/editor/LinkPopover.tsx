@@ -417,7 +417,7 @@ export function LinkPopover({
                 onChange={(e) => setDisplayText(e.target.value)}
                 onKeyDown={handleKeyDownInEdit}
                 placeholder="Link text..."
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--btn-liquid-bg)] border border-[var(--btn-liquid-border)] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--color-accent)] text-[12px] transition-colors"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--btn-liquid-bg)] border border-[var(--btn-liquid-border)] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none text-[12px] transition-colors"
               />
             </div>
 
@@ -438,7 +438,7 @@ export function LinkPopover({
                 placeholder="https://example.com"
                 className={`w-full px-2.5 py-1.5 rounded-lg bg-[var(--btn-liquid-bg)] border ${
                   validationError ? "border-red-500/70" : "border-[var(--btn-liquid-border)]"
-                } text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--color-accent)] text-[12px] transition-colors`}
+                } text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none text-[12px] transition-colors`}
               />
               {validationError && (
                 <span className="text-[10px] text-red-500 mt-0.5">{validationError}</span>

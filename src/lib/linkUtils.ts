@@ -1,5 +1,5 @@
 /**
- * linkUtils.ts - Safe URL Validation, Sanitization, and Link Dispatching for rayNote
+ * linkUtils.ts - Safe URL Validation, Sanitization, and Link Dispatching for RayNote
  *
  * Responsibilities:
  * - Scheme whitelist validation (http, https, mailto, tel, raynote, notefast).
@@ -99,7 +99,7 @@ export function normalizeUrl(rawUrl: string): string {
 }
 
 /**
- * Checks whether a URL points to an internal rayNote note.
+ * Checks whether a URL points to an internal RayNote note.
  */
 export function isInternalNoteUrl(url: string | null | undefined): boolean {
   if (!url || typeof url !== "string") return false;

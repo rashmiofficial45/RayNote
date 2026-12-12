@@ -673,14 +673,14 @@ describe("Comprehensive Link Handling Regression Suite (Phases 1-13)", () => {
 
   // 24. Save/load and Markdown round-trip
   it("24. markdown serialization round-trips hyperlinks with preserved URLs and titles", () => {
-    const rawMarkdown = "[rayNote App](https://raynote.com)\n\n[Internal](raynote://note/xyz-123)";
+    const rawMarkdown = "[RayNote App](https://raynote.com)\n\n[Internal](raynote://note/xyz-123)";
     const html = markdownToTipTapHtml(rawMarkdown);
     expect(html).toContain('href="https://raynote.com"');
     expect(html).toContain('href="raynote://note/xyz-123"');
 
     const editor = createTestEditor(html);
     const exportedMarkdown = noteContentToMarkdown(JSON.stringify(editor.getJSON()), "");
-    expect(exportedMarkdown).toContain("[rayNote App](https://raynote.com)");
+    expect(exportedMarkdown).toContain("[RayNote App](https://raynote.com)");
     expect(exportedMarkdown).toContain("[Internal](raynote://note/xyz-123)");
     editor.destroy();
   });

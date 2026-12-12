@@ -54,7 +54,7 @@ export const ALL_PALETTE_COMMANDS: PaletteCommandDef[] = [
   { id: "open-full-settings", label: "Open Full Settings Window", category: "App Controls", shortcut: ["⌘", ","], defaultAlias: "settings" },
   { id: "shortcuts-sheet", label: "Keyboard Shortcuts Cheatsheet", category: "App Controls", shortcut: ["⌘", "/"], defaultAlias: "keys" },
   { id: "hide-window", label: "Hide Window", category: "App Controls", shortcut: ["⌘", "W"], defaultAlias: "hide" },
-  { id: "quit-app", label: "Quit rayNote", category: "App Controls", shortcut: ["⌘", "Q"], defaultAlias: "quit" },
+  { id: "quit-app", label: "Quit RayNote", category: "App Controls", shortcut: ["⌘", "Q"], defaultAlias: "quit" },
 ];
 
 const ALIASES_STORAGE_KEY = "notefast_command_aliases";

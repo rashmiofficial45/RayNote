@@ -100,7 +100,7 @@ describe("Fast-Boot Snapshot Reconciliation Invariants", () => {
     };
 
     const result = reconcileSnapshotWithDb(cached, fullNote);
-    // In single-instance rayNote with no external background writers, C2 is strictly newer than C1.
+    // In single-instance RayNote with no external background writers, C2 is strictly newer than C1.
     // The snapshot must win and be marked dirty so C2 will be saved to DB.
     expect(result.action).toBe("keep_snapshot_and_mark_dirty");
     expect(result.content).toBe("Content C2 (latest unsaved keystrokes)");

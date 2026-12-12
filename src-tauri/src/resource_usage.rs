@@ -106,7 +106,7 @@ mod macos {
                         gpu_ns: gpu_time.or_else(|| data.gpu_available.then_some(data.gpu_ns)),
                     });
                 } else {
-                    return Err("A rayNote process exited or could not be sampled".into());
+                    return Err("A RayNote process exited or could not be sampled".into());
                 }
             }
             // This is the machine's logical core count, including idle cores.

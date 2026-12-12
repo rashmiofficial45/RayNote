@@ -1,5 +1,5 @@
 /**
- * High-Performance In-Memory LRU Cache for rayNote (noteCache.ts)
+ * High-Performance In-Memory LRU Cache for RayNote (noteCache.ts)
  *
  * Architecture:
  * - Dual-bounded eviction: Evicts least-recently-used notes when either:
@@ -323,7 +323,7 @@ export const noteCache = new NoteLRUCache();
  * Strict Rules:
  * 1. Never compare client and server clocks (avoids clock skew / NTP drift).
  * 2. If snapshot has unsaved local edits (`unsaved: true`):
- *    Because rayNote is single-instance with zero external database writers (no multi-instance,
+ *    Because RayNote is single-instance with zero external database writers (no multi-instance,
  *    no background sync daemon, no restore daemon), any snapshot marked unsaved represents
  *    uncommitted user edits that are strictly newer than any in-flight DB write that may have
  *    advanced fullNote.updated_at. An unsaved snapshot must always win and be marked dirty

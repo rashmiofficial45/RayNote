@@ -1,4 +1,4 @@
-//! rayNote Search Engine & Relevance Ranking Module (search.rs)
+//! RayNote Search Engine & Relevance Ranking Module (search.rs)
 //!
 //! Features:
 //! - Multi-tiered Relevance Scoring:
@@ -603,7 +603,7 @@ mod tests {
     fn test_ranking_title_prefix_outranks_content_match() {
         let title_doc = DocumentCandidate {
             id: "1",
-            title: "rayNote Performance Guide",
+            title: "RayNote Performance Guide",
             search_text: "overview",
             preview: "preview",
             updated_at: "2026-09-01T00:00:00Z", // old note
@@ -630,7 +630,7 @@ mod tests {
     fn test_order_independent_words_in_title() {
         let doc = DocumentCandidate {
             id: "1",
-            title: "rayNote: Feature Audit & Performance Roadmap",
+            title: "RayNote: Feature Audit & Performance Roadmap",
             search_text: "body text",
             preview: "preview",
             updated_at: "2026-10-10T00:00:00Z",
