@@ -14,9 +14,32 @@ pub fn reachable_frame(frame: Frame, screens: &[Frame]) -> Frame {
      frame.1.clamp(screen.1, screen.1 + screen.3 - h), w, h)
 }
 
+// During a drag, stop the moving edge at the desktop boundary. Restoring
+// a saved window instead translates the entire frame (reachable_frame).
+pub fn resize_frame((x, y, w, h): Frame, screen: Frame) -> Frame {
+    let (left, bottom, width, height) = screen;
+    let right = (x + w).min(left + width);
+    let top = (y + h).min(bottom + height);
+    let x = x.max(left);
+    let y = y.max(bottom);
+    reachable_frame((x, y, (right - x).max(320.0), (top - y).max(400.0)), &[screen])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_past_display_edges_preserves_opposite_corner() {
+        let screen = (-1200.0, 25.0, 1200.0, 875.0);
+        assert_eq!(resize_frame((-950.0, 150.0, 1100.0, 800.0), screen),
+                   (-950.0, 150.0, 950.0, 750.0));
+        assert_eq!(resize_frame((-1300.0, -75.0, 1000.0, 800.0), screen),
+                   (-1200.0, 25.0, 900.0, 700.0));
+        assert_eq!(resize_frame((-700.0, 125.0, 280.0, 350.0), screen),
+                   (-700.0, 125.0, 320.0, 400.0));
+    }
+
     #[test] fn valid_negative_monitor_is_preserved() {
         let frame = (-900.0, 100.0, 380.0, 600.0);
         assert_eq!(reachable_frame(frame, &[(-1200.0, 0.0, 1200.0, 900.0), (0.0, 0.0, 1440.0, 900.0)]), frame);

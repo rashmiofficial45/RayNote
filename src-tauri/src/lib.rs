@@ -117,7 +117,7 @@ thread_local! {
 }
 
 /// Main thread, every 100ms. Panel visible + mouse is over the panel + not key => take keyboard focus.
-/// This ensures clicking on the rayNote panel gives it keyboard focus, while clicking on
+/// This ensures clicking on the RayNote panel gives it keyboard focus, while clicking on
 /// other apps (even fullscreen ones) correctly lets those apps keep focus.
 #[cfg(target_os = "macos")]
 fn hover_focus_tick(app: &tauri::AppHandle) {
@@ -227,7 +227,7 @@ fn watch_panel_leave(window: tauri::WebviewWindow) {
             let _ = app_switch_window.emit("panel-left", ());
         }
     });
-    // The workspace retains this process-wide subscription until rayNote exits.
+    // The workspace retains this process-wide subscription until RayNote exits.
     unsafe {
         let _observer = center.addObserverForName_object_queue_usingBlock(
             Some(NSWorkspaceDidActivateApplicationNotification),
@@ -253,8 +253,8 @@ fn watch_panel_leave(window: tauri::WebviewWindow) {
 #[cfg(target_os = "macos")]
 static PREVIOUS_APP_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-// Call on the main thread before activating rayNote. Keep the previous value
-// when rayNote is already frontmost, such as when reopening an existing panel.
+// Call on the main thread before activating RayNote. Keep the previous value
+// when RayNote is already frontmost, such as when reopening an existing panel.
 #[cfg(target_os = "macos")]
 fn remember_frontmost_app() {
     use objc2::{class, msg_send};
@@ -402,7 +402,7 @@ fn setup_macos_panel(app: &tauri::App) {
             if responds {
                 let _: () = msg_send![ns_panel, _setPreventsActivation: true];
             }
-            eprintln!("[rayNote focus] preventsActivation call available: {}", responds);
+            eprintln!("[RayNote focus] preventsActivation call available: {}", responds);
 
             // Crucial for keyboard & click focus: make panel become key on ANY interaction, not only when clicking text
             let _: () = msg_send![ns_panel, setBecomesKeyOnlyIfNeeded: false];
@@ -603,9 +603,10 @@ pub fn run() {
                 }
             }
 
-            // Window event listener to save size on native resize events as well
+            // macOS saves the final drag frame. App.tsx debounces other native resizes.
             if let Some(win) = app.get_webview_window("main") {
                 let win_clone = win.clone();
+                #[cfg(not(target_os = "macos"))]
                 let app_dir_clone = app_dir.clone();
                 win.on_window_event(move |event| {
                     #[cfg(target_os = "macos")]
@@ -621,6 +622,7 @@ pub fn run() {
                     if win_clone.is_fullscreen().unwrap_or(false) {
                         return;
                     }
+                    #[cfg(not(target_os = "macos"))]
                     if let tauri::WindowEvent::Resized(physical_size) = event {
                         if physical_size.width > 0 && physical_size.height > 0 {
                             let scale = win_clone.scale_factor().unwrap_or(1.0);
@@ -733,7 +735,7 @@ pub fn run() {
             write_to_clipboard,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building rayNote");
+        .expect("error while building RayNote");
 
     app.run(|app_handle, event| {
         match event {

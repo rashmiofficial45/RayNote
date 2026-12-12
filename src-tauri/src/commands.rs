@@ -561,22 +561,23 @@ pub fn set_native_window_frame(
         let ns_window_ptr = window.ns_window().map_err(|e| e.to_string())? as *mut AnyObject;
         unsafe {
             if let Some(ns_win) = ns_window_ptr.as_ref() {
-                let mut frame = NSRect {
-                    origin: NSPoint { x, y },
-                    size: NSSize { width, height },
-                };
                 // Use the window's current display, so dragging an edge across
                 // a display boundary cannot grow the window onto that display.
                 let screen: *mut AnyObject = msg_send![ns_win, screen];
                 let screen = screen.as_ref().ok_or("Window has no active display")?;
                 let bounds: NSRect = msg_send![screen, visibleFrame];
-                let (x, y, width, height) = crate::window_geometry::reachable_frame(
+                let (x, y, width, height) = crate::window_geometry::resize_frame(
                     (x, y, width, height),
-                    &[(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height)],
+                    (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height),
                 );
-                frame.origin = NSPoint { x, y };
-                frame.size = NSSize { width, height };
-                let _: () = msg_send![ns_win, setFrame: frame, display: true];
+                let frame = NSRect {
+                    origin: NSPoint { x, y },
+                    size: NSSize { width, height },
+                };
+                let current: NSRect = msg_send![ns_win, frame];
+                if current != frame {
+                    let _: () = msg_send![ns_win, setFrame: frame, display: true];
+                }
 
                 if save && window.label() == "main" {
                     use tauri::Manager;
@@ -767,25 +768,45 @@ pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> R
     } else {
         "index.html?window=settings"
     };
-    let settings_window = tauri::WebviewWindowBuilder::new(
+    let builder = tauri::WebviewWindowBuilder::new(
         &app,
         "settings",
         tauri::WebviewUrl::App(route.into()),
     )
-    .title("rayNote Settings")
+    .title("RayNote Settings")
     .visible(false)
     .inner_size(760.0, 680.0)
     .min_inner_size(560.0, 460.0)
     .resizable(true)
-    .decorations(false)
+    .decorations(cfg!(target_os = "macos"))
     .transparent(true)
     .shadow(true)
-    .accept_first_mouse(true)
-    .build()
-    .map_err(|e| e.to_string())?;
+    .accept_first_mouse(true);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    let settings_window = builder.build().map_err(|e| e.to_string())?;
 
     #[cfg(target_os = "macos")]
     {
+        // Accessory apps need an explicit primary window to enter a fullscreen Space.
+        let window = settings_window.clone();
+        settings_window.run_on_main_thread(move || {
+            use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowCollectionBehavior};
+            let Ok(ptr) = window.ns_window() else { return };
+            if let Some(native) = unsafe { ptr.cast::<NSWindow>().as_ref() } {
+                native.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+                // Keep the titled window for native fullscreen, but use the sidebar
+                // controls so the lights keep their colors when Settings loses focus.
+                for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+                    if let Some(button) = native.standardWindowButton(kind) {
+                        button.setHidden(true);
+                    }
+                }
+            }
+        }).map_err(|err| err.to_string())?;
         crate::install_window_glass(&settings_window, 22.0, 0.70);
         crate::stage_window_for_render(&settings_window);
     }
@@ -1378,7 +1399,7 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
             .accelerator("CmdOrCtrl+,")
             .build(&app)
             .map_err(|e| e.to_string())?;
-        let quit_i = MenuItemBuilder::with_id("quit", "Quit rayNote")
+        let quit_i = MenuItemBuilder::with_id("quit", "Quit RayNote")
             .accelerator("CmdOrCtrl+Q")
             .build(&app)
             .map_err(|e| e.to_string())?;
@@ -1394,7 +1415,7 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
             .map_err(|e| e.to_string())?;
 
         let mut builder = TrayIconBuilder::with_id("main-tray")
-            .tooltip("rayNote")
+            .tooltip("RayNote")
             .icon_as_template(true)
             .menu(&menu)
             .show_menu_on_left_click(true);
