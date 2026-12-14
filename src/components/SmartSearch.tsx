@@ -168,17 +168,13 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 
   // Hover updates the highlight without moving the list under the pointer.
   useLayoutEffect(() => {
-    if (selectionFromPointer.current) {
-      selectionFromPointer.current = false;
-      return;
-    }
+    const pointer = selectionFromPointer.current;
+    selectionFromPointer.current = false;
     const list = listRef.current;
-    if (!list || results.length === 0) return;
-    if (selectedIndex === 0) {
-      list.scrollTop = 0;
-      return;
-    }
-    revealMenuItem(list, list.querySelector<HTMLElement>(`[data-index="${selectedIndex}"]`));
+    if (!list) return;
+    const row = list.querySelector<HTMLElement>(`[data-index="${selectedIndex}"]`);
+    revealMenuItem(list, row, 0,
+      pointer ? "hover" : selectedIndex === 0 ? "first" : undefined);
   }, [selectedIndex, results]);
 
   const handleSelectCurrent = useCallback(

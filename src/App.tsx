@@ -1917,6 +1917,11 @@ function App() {
       }
       if (moveToTrash) return;
       const isCmd = e.metaKey || e.ctrlKey;
+      // The recorder owns every key, including shortcuts that close or delete notes.
+      if (visiblePanel === "shortcuts" && document.querySelector(".shortcut-recorder")) return;
+      // Reserve type-to-search and row navigation even for remapped commands.
+      if (visiblePanel === "shortcuts" && !isCmd && !e.altKey &&
+          (e.isComposing || e.key === "ArrowDown" || e.key === "ArrowUp" || Array.from(e.key).length === 1)) return;
 
       const getCmd = (id: string, defaultHotkey: string) => {
         const found = commandsConfig?.find((c: any) => c.id === id);
@@ -1961,7 +1966,6 @@ function App() {
       // Supports user-configured hotkey (default: ⌃F / Control+F), or ✦F (Hyper+F), or native ⌃⌘F
       if (
         isTriggered("toggle_fullscreen", "⌃F") ||
-        (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "f" || e.code === "KeyF")) ||
         (isHyperActive(e) && (e.key.toLowerCase() === "f" || e.code === "KeyF")) ||
         (e.ctrlKey && e.metaKey && (e.key.toLowerCase() === "f" || e.code === "KeyF"))
       ) {
@@ -2177,6 +2181,7 @@ function App() {
           return;
         }
         if (visiblePanel === "shortcuts") {
+          e.preventDefault();
           closeShortcuts();
           return;
         }
@@ -2321,8 +2326,6 @@ function App() {
         onOpenSaveConflict={handleOpenSaveConflict}
       />
 
-      {/* Top frosted glass blend scrim */}
-      <div className="app-top-blend" aria-hidden="true" />
 
       {droppedFilePrompt && (
         <div className="command-overlay" onClick={() => setDroppedFilePrompt(null)}>

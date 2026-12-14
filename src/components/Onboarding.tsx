@@ -1,7 +1,29 @@
+import { updateGlass } from "./updateGlass";
 import { useState } from "react";
-import { ArrowRight, Check, ChevronLeft, Plus } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Plus, Camera, Command, Folder, ListChecks, Terminal, CalendarDays, Pencil, PanelsTopLeft } from "lucide-react";
 import { getCommandHotkey, splitHotkeyToKeys, useCommandsConfig } from "../lib/commandsConfig";
 import "./Onboarding.css";
+
+export function WelcomeIcons() {
+  return (
+    <div className="welcome-icons" aria-hidden="true">
+      <span><CalendarDays /></span>
+      <span><Command /></span>
+      <span><Camera /></span>
+      <div className="welcome-logo">
+        <small>yours
+          <svg viewBox="0 0 40 26" fill="none" stroke="#4985fb" strokeWidth="2.5" strokeLinecap="round">
+            <path d="M2 5Q28 -3 34 22M25 17L34 23L38 13" />
+          </svg>
+        </small>
+        <img src="/app-icon.png" alt="" draggable={false} />
+      </div>
+      <span><Terminal /></span>
+      <span><ListChecks /></span>
+      <span><Folder /></span>
+    </div>
+  );
+}
 
 export function Onboarding({ onCreate, onSkip }: { onCreate: () => void; onSkip: () => void }) {
   const [step, setStep] = useState(0);
@@ -13,9 +35,9 @@ export function Onboarding({ onCreate, onSkip }: { onCreate: () => void; onSkip:
   const shortcut = toggle.enabled && toggle.hotkey;
   const pages = [
     {
-      title: "Hello, RayNote.",
-      description: "Jot down a thought without leaving your work. RayNote saves your notes automatically on this Mac.",
-      art: <img src="/app-icon.png" alt="" width="112" height="112" />,
+      title: <>Meet RayNote.<br /><span>Your <mark><Pencil aria-hidden="true" />notes</mark> float<br />above <mark><PanelsTopLeft aria-hidden="true" />any app</mark>.</span></>,
+      description: "Write without switching windows. Your notes save automatically on this Mac.",
+      art: <WelcomeIcons />,
     },
     {
       title: "Always within reach",
@@ -33,7 +55,7 @@ export function Onboarding({ onCreate, onSkip }: { onCreate: () => void; onSkip:
       description: <>Type <kbd>/</kbd> on a new line to add a checklist, heading or table.
         {browse.enabled && browse.hotkey && <> Find your notes later with <kbd>{browse.hotkey}</kbd>.</>}</>,
       art: (
-        <button type="button" role="checkbox" aria-checked={checked} className="tour-example"
+        <button type="button" role="checkbox" aria-checked={checked} {...updateGlass} className="tour-example"
           onClick={() => setChecked(!checked)}>
           <span>{checked && <Check size={15} strokeWidth={3} />}</span>
           Try my first checklist
@@ -55,31 +77,19 @@ export function Onboarding({ onCreate, onSkip }: { onCreate: () => void; onSkip:
   }
 
   return (
-    <section className="tour" aria-label="Welcome to RayNote"
-      onPointerMove={event => {
-        const control = (event.target as Element).closest<HTMLElement>(".tour-primary, .tour-example");
-        if (!control || event.pointerType !== "mouse" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        const bounds = control.getBoundingClientRect();
-        control.style.setProperty("--light-x", `${event.clientX - bounds.left}px`);
-      }}
-    >
+    <section className="tour" aria-label="Welcome to RayNote">
       <div className="tour-inner">
         <div className="tour-scene">
-          <svg aria-hidden="true" viewBox="0 0 440 180" preserveAspectRatio="none">
-            <path fill="#43645b" d="M0 114Q88 81 198 143C275 174 343 71 440 93V180H0Z" />
-            <path fill="#28483e" d="M0 95C114 146 224 191 440 113V180H0Z" />
-            <path fill="#132f2a" d="M0 148Q193 203 440 132V180H0Z" />
-          </svg>
           <div className="tour-art" key={step}>{page.art}</div>
           <div className="tour-progress" role="img" aria-label={`Step ${step + 1} of ${pages.length}`}>
-            {pages.map(({ title }, i) => <span key={title} data-current={i === step} />)}
+            {pages.map((_, i) => <span key={i} data-current={i === step} />)}
           </div>
         </div>
         <div className="tour-copy" aria-live="polite" aria-atomic="true">
-          <h1>{page.title}</h1>
+          <h1 key={step}>{page.title}</h1>
           <p>{page.description}</p>
         </div>
-        <button className="tour-primary" type="button" onClick={advance} disabled={creating}>
+        <button {...updateGlass} className="tour-primary" type="button" onClick={advance} disabled={creating}>
           {last && <Plus size={17} />}
           {last ? "Create your first note" : step ? "Continue" : "Get started"}
           {!last && <ArrowRight size={16} />}

@@ -89,6 +89,9 @@ export const DEFAULT_COMMANDS: CommandRow[] = [
   { id: "toggle", title: "RayNote (Toggle Notes)", hotkey: "⌘⇧Space", enabled: true, category: "commands" },
 
   // Text Formatting
+  { id: "link", title: "Insert or Edit Link", hotkey: "⌘L", enabled: true, category: "formatting" },
+  { id: "paragraph", title: "Paragraph / Normal Text", hotkey: "⌘⌥0", enabled: true, category: "formatting" },
+  { id: "toggle_task", title: "Toggle Task Checkbox / Exit Code Block", hotkey: "⌘↵", enabled: true, category: "formatting" },
   { id: "bold", title: "Bold", hotkey: "⌘B", enabled: true, category: "formatting" },
   { id: "italic", title: "Italic", hotkey: "⌘I", enabled: true, category: "formatting" },
   { id: "underline", title: "Underline", hotkey: "⌘U", enabled: true, category: "formatting" },
@@ -143,8 +146,8 @@ export function getStoredCommandsConfig(): CommandRow[] {
   }
 }
 
-export function saveCommandsConfig(commands: CommandRow[]): void {
-  safeLocalStorageSetItem("notefast_commands_config", JSON.stringify(commands));
+export function saveCommandsConfig(commands: CommandRow[]): boolean {
+  return safeLocalStorageSetItem("notefast_commands_config", JSON.stringify(commands));
 }
 
 /**
@@ -228,7 +231,11 @@ export function useCommandsConfig(): CommandRow[] {
 export function splitHotkeyToKeys(hotkey: string): string[] {
   if (!hotkey) return [];
   const parts: string[] = [];
-  let remaining = hotkey;
+  // Older shortcuts may still contain the individual hardware modifiers.
+  let remaining = hotkey.replace(/^(?:hyper|capslock|caps)\b[+ -]?/i, "✦").replace("⇪", "✦");
+  if (["⌃", "⌥", "⇧", "⌘"].every(mod => remaining.includes(mod))) {
+    remaining = "✦" + remaining.replace(/[⌃⌥⇧⌘]/g, "");
+  }
 
   // Extract modifiers in canonical order: Hyper first, then standard modifiers
   const modifiers = ["✦", "✧", "⌃", "⌥", "⇧", "⌘"];

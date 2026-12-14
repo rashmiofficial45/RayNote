@@ -72,6 +72,7 @@ import {
   getStoredCommandsConfig,
   saveCommandsConfig,
   detectShortcutConflict,
+  splitHotkeyToKeys,
   CLIPBOARD_COMMAND_IDS,
   clipboardMenuShortcut,
 } from "./lib/commandsConfig";
@@ -1081,7 +1082,7 @@ export default function SettingsApp() {
                                       <span>{recordedModifiers ? `${recordedModifiers}…` : "Press keys…"}</span>
                                     </span>
                                   ) : cmd.hotkey ? (
-                                    cmd.hotkey
+                                    splitHotkeyToKeys(cmd.hotkey).join("")
                                   ) : (
                                     <span className="settings-cmd-hotkey-placeholder">Add Hotkey</span>
                                   )}

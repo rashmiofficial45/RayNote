@@ -990,20 +990,14 @@ export function CommandPalette({
     setSelectedIndex(0);
   }, [search, view]);
 
-  // Hover updates the highlight without moving the list under the pointer.
+  // Preserve the scroll position on hover unless the selected row is clipped.
   useLayoutEffect(() => {
-    if (selectionFromPointer.current) {
-      selectionFromPointer.current = false;
-      return;
-    }
+    const fromPointer = selectionFromPointer.current;
+    selectionFromPointer.current = false;
     const list = listRef.current;
     if (!list) return;
-    if (selectedIndex === 0) {
-      list.scrollTop = 0;
-      return;
-    }
     const selectedEl = list.querySelector<HTMLElement>(".is-selected");
-    revealMenuItem(list, selectedEl);
+    revealMenuItem(list, selectedEl, 6, fromPointer ? "pointer" : selectedIndex === 0 ? "first" : undefined);
   }, [isOpen, search, selectedIndex, view]);
 
   const handleKeyDown = useCallback(

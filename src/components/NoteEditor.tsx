@@ -1,10 +1,11 @@
+import { updateGlass } from "./updateGlass";
 import { useEffect, useState } from "react";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../lib/storage";
 import { Editor } from "../editor/Editor";
 import { Plus } from "lucide-react";
 import { SwitchConflictInfo } from "./SwitchConflictModal";
 
-import { Onboarding } from "./Onboarding";
+import { Onboarding, WelcomeIcons } from "./Onboarding";
 
 const welcomeKey = "raynote_welcome_completed";
 
@@ -72,16 +73,16 @@ export function NoteEditor({
     const emptyLibrary = hasNotes === false;
     return (
       <div className="note-empty-state flex flex-1 min-h-0 min-w-0 flex-col overflow-y-auto overflow-x-hidden">
-        <div className="note-empty-content flex w-full max-w-xs shrink-0 flex-col items-center text-center">
-          <img className="note-empty-art" src="/blank-note.svg" alt="" width="160" height="128" draggable={false} />
+        <div className="note-empty-content flex w-full max-w-md shrink-0 flex-col items-center text-center">
+          <WelcomeIcons />
           <h1 className="text-[23px] font-semibold tracking-tight text-[var(--text-primary)]">
-            {emptyLibrary ? "What’s on your mind?" : "No note open"}
+            {emptyLibrary ? <>What’s on your <mark>mind?</mark></> : "No note open"}
           </h1>
           <p className="mt-1 text-[13px] leading-5 text-[var(--text-secondary)]">
             {emptyLibrary ? "Notes save automatically on this Mac." : "Open an existing note or create a new one."}
           </p>
           {onNewNote && (
-            <button type="button" className="tour-primary note-empty-create" onClick={onNewNote}>
+            <button type="button" {...updateGlass} className="tour-primary note-empty-create" onClick={onNewNote}>
               <Plus aria-hidden="true" size={17} />
               New note
               {createCommand?.enabled && createCommand.hotkey && (

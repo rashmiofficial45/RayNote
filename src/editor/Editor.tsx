@@ -1,4 +1,3 @@
-import { ResourceUsageFooter } from "../components/ResourceUsage";
 import { clearFormatMemory } from "./formatMemory";
 /**
  * TipTap Note Editor Engine (Editor.tsx)
@@ -138,23 +137,8 @@ export const extractTitleFromDoc = (doc: any): string | undefined => {
   if (!doc || !doc.childCount) return undefined;
   const firstChild = doc.child(0);
   if (firstChild.type.name === "heading" && firstChild.attrs?.level === 1) {
-    const text = firstChild.textContent?.trim();
-    if (text) {
-      return text.replace(/^#+\s*/, "").trim();
-    }
-  }
-  return undefined;
-};
-
-const extractTitle = (json: any): string | undefined => {
-  if (json && Array.isArray(json.content) && json.content.length > 0) {
-    const firstNode = json.content[0];
-    if (firstNode && firstNode.type === "heading" && firstNode.attrs?.level === 1) {
-      if (Array.isArray(firstNode.content)) {
-        const text = firstNode.content.map((n: any) => n.text || "").join("").trim();
-        if (text) return text.replace(/^#+\s*/, "").trim();
-      }
-    }
+    // An explicitly cleared heading is different from a note without an H1.
+    return firstChild.textContent.trim().replace(/^#+\s*/, "").trim() || "Untitled";
   }
   return undefined;
 };
@@ -410,7 +394,7 @@ export function Editor({
     let extractedTitle: string | undefined;
     try {
       const json = currentEditor.getJSON();
-      extractedTitle = extractTitle(json);
+      extractedTitle = extractTitleFromDoc(docToSave);
       title = (extractedTitle !== undefined && extractedTitle.length > 0)
         ? extractedTitle
         : (currentTitleRef.current || "Untitled");
@@ -519,6 +503,15 @@ export function Editor({
   const handleEditorUpdate = useCallback(
     (editorInstance: any) => {
       const currentDoc = editorInstance?.state?.doc;
+      // Undo or backspace can restore the saved document before the debounce fires.
+      // Refresh the title even when there is nothing to write.
+      const docTitle = extractTitleFromDoc(currentDoc);
+      if (docTitle !== undefined && docTitle !== currentTitleRef.current) {
+        currentTitleRef.current = docTitle;
+        titleStore.setTitle(docTitle);
+        onSetTitleRef.current?.(docTitle);
+      }
+
       if (currentDoc && lastSavedDocRef.current && lastSavedDocRef.current.eq(currentDoc)) {
         // Structural comparison: transaction did not alter document content (e.g. table normalization, trailing node, selection change)
         isDirtyRef.current = false;
@@ -530,14 +523,6 @@ export function Editor({
       if (consecutiveSaveFailuresRef.current >= 5) {
         // Fresh edits trigger 1 half-open save attempt
         isHalfOpenAttemptRef.current = true;
-      }
-
-      // Instant synchronization of the title store with the first line H1 ONLY
-      const docTitle = extractTitleFromDoc(currentDoc);
-      if (docTitle !== undefined && docTitle !== currentTitleRef.current) {
-        currentTitleRef.current = docTitle;
-        titleStore.setTitle(docTitle);
-        onSetTitleRef.current?.(docTitle);
       }
 
       // Pre-fetch any newly typed code block grammar in the background so it highlights on the next keystroke
@@ -1606,10 +1591,7 @@ export function Editor({
         {installedDocument?.noteId === noteId && (
           <EditorCharCount key={installedDocument.revision} editor={editor} />
         )}
-        <ResourceUsageFooter />
       </div>
-      {/* Bottom frosted glass blend scrim for scrolling text */}
-      <div className="app-bottom-blend" aria-hidden="true" />
       {!readOnly && <BottomToolbar editor={editor} />}
       <EditorContextMenu
         editor={editor}

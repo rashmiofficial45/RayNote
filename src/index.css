@@ -163,11 +163,14 @@
   color-scheme: dark;
   --app-bg: #16161a;
   --app-bg-rgb: 22, 22, 26;
-  --window-glass-transmission: 0.32;
-  --glass-surface-rgb: 21 23 30;
-  --glass-surface-highlight: rgb(221 233 255 / 5%);
-  --glass-rim: inset 0 1px 1px rgb(233 241 255 / 26%),
-              inset 0 -1px 1px rgb(211 225 255 / 10%);
+  --window-glass-transmission: 0.24;
+  --glass-surface-rgb: 17 17 19;
+  --lens-light: rgb(255 255 255 / 16%);
+  --lens-bounce: rgb(255 255 255 / 7%);
+  --lens-depth: 79%;
+  --glass-surface-highlight: rgb(255 255 255 / 4%);
+  --glass-rim: inset 0 1px 1px rgb(255 255 255 / 22%),
+              inset 0 -1px 1px rgb(255 255 255 / 9%);
   /* Menu tint shares the window backdrop, so focus never swaps the material. */
   --glass-surface-opacity: calc(97% - var(--app-glass-clarity, 0%) * 0.09);
   --glass-surface-tint: rgb(var(--glass-surface-rgb) / var(--glass-surface-opacity));
@@ -208,6 +211,7 @@
 
   --code-inline-bg: #212128;
   --code-block-bg: #111114;
+  --code-glass-bg: rgb(255 255 255 / 6%);
   --code-block-border: rgba(255, 255, 255, 0.08);
   --table-header-bg: #22222a;
   --table-cell-border: rgba(255, 255, 255, 0.08);
@@ -240,17 +244,20 @@
 [data-theme="light"],
 [data-resolved-theme="light"] {
   color-scheme: light;
-  --app-bg: #f8fafc;
-  --app-bg-rgb: 248, 250, 252;
-  --window-glass-transmission: 0.30;
-  --glass-surface-rgb: 240 245 252;
+  --app-bg: #fbfaf7;
+  --app-bg-rgb: 251, 250, 247;
+  --window-glass-transmission: 0.22;
+  --glass-surface-rgb: 251 250 247;
+  --lens-light: rgb(255 255 255 / 96%);
+  --lens-bounce: rgb(255 255 255 / 58%);
+  --lens-depth: 82%;
   --glass-surface-highlight: rgb(255 255 255 / 70%);
   --glass-rim: inset 0 1px 1px rgb(255 255 255 / 90%),
-              inset 0 -1px 1px rgb(66 86 114 / 14%);
+              inset 0 -1px 1px rgb(65 53 38 / 12%);
   --glass-surface-opacity: calc(98% - var(--app-glass-clarity, 0%) * 0.08);
   --glass-surface-tint: rgb(var(--glass-surface-rgb) / var(--glass-surface-opacity));
   --steady-glass-surface: radial-gradient(ellipse at 18% 0%, var(--glass-surface-highlight), transparent 68%), var(--glass-surface-tint);
-  --app-bg-glass: #f8fafc;
+  --app-bg-glass: var(--app-bg);
   --liquid-card-bg: #ffffff;
   --app-border: rgba(0, 0, 0, 0.10);
   --app-inner-highlight: inset 0 1px 1px 0 rgba(255, 255, 255, 0.95);
@@ -286,6 +293,8 @@
 
   --code-inline-bg: #f1f5f9;
   --code-block-bg: #ffffff;
+  --code-glass-bg: rgb(0 0 0 / 4%);
+  --code-editor-solid: rgba(245, 245, 247, 0.95);
   --code-block-border: rgba(0, 0, 0, 0.08);
   --table-header-bg: #f1f5f9;
   --table-cell-border: rgba(0, 0, 0, 0.08);
@@ -293,7 +302,7 @@
   --modal-bg: #ffffff;
   --modal-border: rgba(0, 0, 0, 0.12);
   --modal-shadow: 0 20px 50px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.05);
-  --overlay-dim: rgba(248, 250, 252, 0.85);
+  --overlay-dim: rgba(251, 250, 247, 0.85);
   --scrollbar-thumb: rgba(0, 0, 0, 0.2);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.35);
 
@@ -430,19 +439,44 @@ html, body, #root {
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :root[data-resolved-theme] {
     --glass-surface-opacity: 100%;
+    --lens-bounce: transparent;
   }
 }
 
-/* The slider tints the single native backdrop behind the editor and Settings. */
+/* The clarity slider affects the note window only. */
 .app-shell {
   --window-clarity: var(--app-glass-clarity, 0%);
   --window-tint: calc(100% - var(--window-clarity) * var(--window-glass-transmission));
-  --window-edge-tint: var(--window-tint);
   --glass-ink-strength: calc(var(--window-clarity) * 0.64);
   --window-text-opacity: max(var(--app-text-opacity, 100%), var(--window-clarity));
   --text-primary: color-mix(in srgb, var(--text-primary-base) var(--window-text-opacity), var(--app-bg));
   --text-secondary: color-mix(in srgb, var(--text-secondary-base) var(--window-text-opacity), var(--app-bg));
-  background: rgba(var(--app-bg-rgb), var(--window-tint));
+  background:
+    radial-gradient(ellipse 42% 11px at 25% 0%, var(--lens-bounce), transparent),
+    radial-gradient(ellipse 36% 9px at 75% 100%, var(--lens-bounce), transparent),
+    rgba(var(--app-bg-rgb), var(--window-tint));
+}
+
+/* Only floating controls sample the webview. The editor and sidebar keep
+   their stable native backdrop, including when the window loses focus. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) {
+
+    :is(.command-palette, .smart-search-modal, .shortcuts-modal-container, .trash-dialog,
+        .find-bar-container, .slash-command-menu, .editor-context-menu, .editor-context-submenu,
+        .link-preview-glass, .link-editor-glass, .internal-note-picker) {
+      --lens-filter: blur(18px) saturate(1.35);
+      --lens-opacity: calc(var(--lens-depth) - var(--window-clarity, 0%) * .12);
+      --steady-glass-surface:
+        radial-gradient(ellipse 38% 9px at var(--glint, 25%) 0%, var(--lens-light), transparent),
+        radial-gradient(ellipse 34% 8px at calc(100% - var(--glint, 25%)) 100%, var(--lens-bounce), transparent),
+        rgb(var(--glass-surface-rgb) / var(--lens-opacity));
+      --glass-rim: inset 0 1px 1px var(--lens-light), inset 0 -1px 1px var(--lens-bounce),
+        inset 1px 0 3px var(--lens-bounce), inset -1px 0 3px var(--lens-bounce);
+      -webkit-backdrop-filter: var(--lens-filter);
+      backdrop-filter: var(--lens-filter);
+    }
+  }
 }
 
 /* ── App Shell ────────────────────────────────────────── */
@@ -461,6 +495,14 @@ html, body, #root {
   overscroll-behavior: none !important;
   overscroll-behavior-y: none !important;
   overscroll-behavior-x: none !important;
+}
+
+/* AppKit owns the entire rounded surface. A second WebKit rim or tint
+   would expose the previous viewport bounds while the window grows. */
+:root[data-note-glass="native"] .app-shell {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* ── Scrollbar ────────────────────────────────────────── */
@@ -484,21 +526,21 @@ html, body, #root {
 
 /* ── Title Bar ────────────────────────────────────────── */
 .title-bar {
-  --title-action-size: 36px;
+  --title-action-size: 30px;
   --title-action-gap: 2px;
-  --title-action-padding: 4px;
+  --title-action-padding: 3px;
   --title-action-width: calc(3 * var(--title-action-size) + 2 * var(--title-action-gap) + 2 * var(--title-action-padding) + 2px);
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) var(--title-action-width);
+  grid-template-columns: var(--title-action-width) minmax(0, 1fr) var(--title-action-width);
   align-items: center;
-  height: 52px;
+  height: 56px;
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
   z-index: 30;
-  padding: 0 6px 0 18px;
-  gap: 10px;
+  padding-inline: 10px;
+  gap: 6px;
   box-sizing: border-box;
   background: transparent;
   border-bottom: none;
@@ -520,78 +562,57 @@ html, body, #root {
   cursor: grabbing;
 }
 
-@media (min-width: 480px) {
-  .title-bar {
-    grid-template-columns: var(--title-action-width) minmax(0, 1fr) var(--title-action-width);
+.title-bar[data-empty] {
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+}
+
+.title-bar-left {
+  padding-inline-start: 8px;
+}
+
+.title-bar-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Let status actions use spare room beside the window buttons on small notes. */
+@media (max-width: 415px) {
+  .title-bar:has(.not-saved-pill) {
+    grid-template-columns: 52px minmax(0, 1fr) var(--title-action-width);
   }
 }
 
-.title-bar[data-empty] {
-  height: 58px;
-  grid-template-columns: 44px minmax(0, 1fr) 46px;
+/* Fade the scroll viewport, leaving one uninterrupted material under the
+   title, body and footer. Never mask the full-height ProseMirror document. */
+.editor-wrapper > [data-scroll-container],
+.update-preview-note-content[data-scroll-container] {
+  --footer-fade: 88px;
+  --note-fade: linear-gradient(to bottom,
+    transparent 6px, rgb(0 0 0 / 7%) 28px, rgb(0 0 0 / 18%) 41px,
+    rgb(0 0 0 / 70%) 55px, black 66px,
+    black calc(100% - var(--footer-fade)),
+    rgb(0 0 0 / 64%) calc(100% - 65px),
+    rgb(0 0 0 / 23%) calc(100% - 48px),
+    rgb(0 0 0 / 4%) calc(100% - 30px), transparent calc(100% - 12px));
+  -webkit-mask-image: var(--note-fade);
+  mask-image: var(--note-fade);
 }
 
-.title-bar[data-empty] .title-bar-right {
-  align-self: center;
-  margin-top: 0;
-}
-
-/* Progressive Soft Blend Zones (Top & Bottom) — Butter-smooth, zero-flicker fade */
-.app-top-blend {
+/* Diffuse the last hint of scrolling text beneath the title alone. */
+.app-shell:not(:has(> .app-update-banner)) .title-bar::before {
+  content: "";
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 65px;
+  inset: 0;
+  z-index: -1;
   pointer-events: none;
-  z-index: 15;
-  opacity: 1;
-
-  background: linear-gradient(
-    180deg,
-    rgba(var(--app-bg-rgb), var(--window-edge-tint)) 0px,
-    rgba(var(--app-bg-rgb), var(--window-edge-tint)) 29px,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.92)) 41px,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.65)) 51px,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.25)) 59px,
-    rgba(var(--app-bg-rgb), 0) 65px
-  );
-
-  border-top-left-radius: 28px;
-  border-top-right-radius: 28px;
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  -webkit-mask-image: linear-gradient(black 55%, transparent);
+  mask-image: linear-gradient(black 55%, transparent);
 }
 
-.app-bottom-blend {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 92px;
-  pointer-events: none;
-  z-index: 15;
-  background: linear-gradient(
-    to top,
-    rgba(var(--app-bg-rgb), var(--window-edge-tint)) 0%,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.76)) 17%,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.50)) 39%,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.28)) 66%,
-    rgba(var(--app-bg-rgb), calc(var(--window-edge-tint) * 0.10)) 86%,
-    rgba(var(--app-bg-rgb), 0) 100%
-  );
-  border-bottom-left-radius: 28px;
-  border-bottom-right-radius: 28px;
-}
-
-/* Keep the scroll-through effect above the footer while shielding its readouts. */
-.editor-wrapper:not(:has(> .bottom-toolbar-corner-container.is-menu-open)) > .app-bottom-blend {
-  --status-edge-tint: max(94%, var(--window-edge-tint));
-  background: linear-gradient(
-    to top,
-    rgba(var(--app-bg-rgb), var(--status-edge-tint)) 0 34px,
-    rgba(var(--app-bg-rgb), calc(var(--status-edge-tint) * 0.68)) 48px,
-    rgba(var(--app-bg-rgb), calc(var(--status-edge-tint) * 0.26)) 67px,
-    rgba(var(--app-bg-rgb), 0) 92px
-  );
+.app-shell:has(> .app-update-banner) [data-scroll-container] {
+  --note-fade: linear-gradient(to top, transparent 30px, black var(--footer-fade));
 }
 
 /* Block all text selection on double-click */
@@ -602,11 +623,24 @@ html, body, #root {
   -webkit-touch-callout: none !important;
 }
 
-.title-bar .title-text {
-  font-size: 15.5px;
+/* Window headings stay in the system face regardless of the editor font. */
+.title-bar .title-text,
+.settings-window-title {
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   font-weight: 600;
+  font-optical-sizing: auto;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
   color: var(--text-primary);
-  letter-spacing: -0.01em;
+}
+
+.title-bar .title-text-content[data-untitled] {
+  color: color-mix(in srgb, var(--text-primary) 76%, var(--text-secondary));
+  font-weight: 500;
+}
+
+.title-bar .title-text {
+  font-size: clamp(13px, 3.5vw, 15px);
   padding: 0 4px;
   user-select: none;
   text-align: center;
@@ -635,10 +669,9 @@ html, body, #root {
 }
 
 .title-bar .title-text .title-read-only-icon {
-  position: absolute;
-  right: calc(100% + 8px);
-  top: 50%;
-  transform: translateY(-50%);
+  flex: none;
+  align-self: center;
+  margin-inline-end: 5px;
   line-height: 1;
 }
 
@@ -687,18 +720,14 @@ html, body, #root {
 
 .title-bar-right {
   display: inline-flex;
-  align-self: start;
-  margin-top: 6px;
+  align-self: center;
   align-items: center;
   justify-content: center;
   justify-self: end;
   position: relative;
-  border: 1px solid var(--glass-panel-border);
   border-radius: 9999px;
   padding: var(--title-action-padding);
   gap: var(--title-action-gap);
-  background: var(--steady-glass-surface);
-  box-shadow: var(--glass-rim), 0 2px 8px rgba(0, 0, 0, 0.10);
   -webkit-app-region: no-drag;
   cursor: default;
   opacity: 0;
@@ -928,14 +957,15 @@ body:not(:has(.command-overlay, .smart-search-overlay)) .title-bar-left:has(> .f
 }
 
 .tiptap {
+  --editor-code-bg: color-mix(in srgb, var(--code-glass-bg) var(--window-clarity, 0%), var(--code-editor-solid, var(--code-block-bg)));
   --editor-link-fg: color-mix(in srgb, var(--text-primary-base) var(--glass-ink-strength, 0%), var(--color-accent-text, #8b7af7));
   --editor-marker-fg: color-mix(in srgb, var(--editor-link-fg) var(--window-clarity, 0%), var(--color-accent));
   --editor-placeholder-fg: color-mix(in srgb, var(--text-primary-base) var(--glass-ink-strength, 0%), var(--placeholder));
   --editor-muted-fg: color-mix(in srgb, var(--text-primary-base) var(--glass-ink-strength, 0%), var(--text-muted));
   outline: none;
   min-height: auto;
-  padding-top: 50px;
-  padding-bottom: 60px;
+  padding-top: 62px;
+  padding-bottom: 88px;
   padding-left: var(--editor-padding-left);
   /* Do not count the slider as part of padding:
      The right content padding is offset by the slider gutter so the text content
@@ -1034,15 +1064,17 @@ html[data-smooth-caret="false"] .tiptap {
   }
 }
 
-/* First line = Notion-style Title (large, bold only for headings) */
+/* Let the first heading scale with the note and the user's zoom. */
 .tiptap > h1:first-child,
 .tiptap > h2:first-child {
-  font-size: 1.75rem;
+  font-size: clamp(1.45rem, 1.1rem + 1.8vw, 1.75rem);
   font-weight: 700;
-  line-height: 1.25;
+  letter-spacing: -0.025em;
+  line-height: 1.22;
+  overflow-wrap: anywhere;
   color: var(--text-primary);
   margin-top: 0 !important;
-  margin-bottom: 0.95em !important;
+  margin-bottom: 0.65em !important;
 }
 
 .tiptap > .is-empty {
@@ -1060,7 +1092,8 @@ html[data-smooth-caret="false"] .tiptap {
   font-style: normal;
   line-height: inherit;
   font-size: inherit;
-  font-weight: inherit;
+  font-weight: 600;
+  opacity: 0.8;
 }
 
 /* Placeholder for empty nodes after the first */
@@ -1096,15 +1129,6 @@ html[data-smooth-caret="false"] .tiptap {
 
 .tiptap > * + * {
   margin-top: 0.5em;
-}
-
-.tiptap > h1:first-child {
-  font-size: 1.75rem;
-  font-weight: 700;
-  line-height: 1.25;
-  color: var(--text-primary);
-  margin-top: 0 !important;
-  margin-bottom: 0.95em !important;
 }
 
 .tiptap > p:first-child {
@@ -1361,7 +1385,7 @@ html[data-smooth-caret="false"] .tiptap {
   margin: 1.1em -8px;
   max-width: none !important;
   border-radius: 12px;
-  background: var(--code-block-bg, rgba(24, 24, 28, 0.95));
+  background: var(--editor-code-bg, var(--code-block-bg));
   border: 1px solid var(--code-block-border, rgba(255, 255, 255, 0.08));
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   overflow: visible;
@@ -1370,7 +1394,6 @@ html[data-smooth-caret="false"] .tiptap {
 
 [data-theme="light"] .code-block-wrapper,
 .light .code-block-wrapper {
-  background: rgba(245, 245, 247, 0.95);
   border: 1px solid rgba(0, 0, 0, 0.09);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
 }
@@ -1541,7 +1564,7 @@ html[data-smooth-caret="false"] .tiptap {
   font-size: 11.5px !important;
   color: var(--text-primary);
   cursor: pointer;
-  transition: background 0.12s cubic-bezier(0.16, 1, 0.3, 1), color 0.12s ease;
+  transition: color 0.12s ease;
 }
 
 /* Ensure only ONE item is highlighted at a time: the item with .is-selected */
@@ -1590,13 +1613,7 @@ html[data-smooth-caret="false"] .tiptap {
   font-weight: 600;
 }
 
-.code-lang-item.is-current-active .code-lang-icon-cell {
-  background: var(--color-accent);
-  border-color: var(--color-accent-hover);
-  color: #ffffff;
-}
-
-.code-lang-item:not(.is-current-active).is-selected .code-lang-icon-cell {
+.code-lang-item.is-selected .code-lang-icon-cell {
   background: var(--color-accent);
   border-color: var(--color-accent-hover);
   color: #ffffff;
@@ -1676,7 +1693,7 @@ pre.notefast-code-block {
   margin: 1.1em -8px !important;
   max-width: none !important;
   padding: 26px 14px 12px 14px !important;
-  background: var(--code-block-bg, rgba(24, 24, 28, 0.95)) !important;
+  background: var(--editor-code-bg, var(--code-block-bg)) !important;
   border: 1px solid var(--code-block-border, rgba(255, 255, 255, 0.08)) !important;
   border-radius: 12px !important;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
@@ -1687,7 +1704,6 @@ pre.notefast-code-block {
 
 [data-theme="light"] pre.notefast-code-block,
 .light pre.notefast-code-block {
-  background: rgba(245, 245, 247, 0.95) !important;
   border: 1px solid rgba(0, 0, 0, 0.09) !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04) !important;
 }
@@ -1887,9 +1903,10 @@ pre.notefast-code-block:hover {
 
 /* ── Editor Format Dock ────────────────────────────────── */
 .bottom-toolbar-corner-container {
+  --format-toggle-size: 36px;
   position: absolute;
   bottom: var(--editor-footer-bottom);
-  right: var(--editor-footer-inset);
+  right: var(--editor-footer-bottom);
   min-height: var(--editor-footer-height);
   display: flex;
   align-items: center;
@@ -1897,10 +1914,17 @@ pre.notefast-code-block:hover {
 }
 
 .bottom-toolbar-corner-container.is-menu-open {
-  left: var(--editor-footer-inset);
-  justify-content: center;
-  padding-inline: 48px;
+  left: var(--editor-footer-bottom);
+  display: grid;
+  /* Center the strip when space permits. Only its right gutter needs
+     to reserve room for the fixed Aa / close control. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 332px) minmax(calc(var(--format-toggle-size) + 6px), 1fr);
   pointer-events: none;
+}
+
+.bottom-toolbar-expanded-menu {
+  grid-column: 2;
+  min-width: 0;
 }
 
 .bottom-toolbar-corner-container.is-menu-open :is(.format-dock-strip, .format-dock-options, .bottom-corner-buttons-row) {
@@ -1912,24 +1936,19 @@ pre.notefast-code-block:hover {
 }
 
 .bottom-toolbar-corner-container.is-menu-open .bottom-corner-buttons-row {
-  position: absolute;
-  inset: 50% 0 auto auto;
-  transform: translateY(-50%);
+  grid-column: 3;
+  justify-self: end;
 }
-
 
 .format-corner-btn {
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
-  width: 40px;
-  height: 40px;
+  width: var(--format-toggle-size);
+  height: var(--format-toggle-size);
   border-radius: 9999px;
   color: var(--text-primary);
-  background: var(--surface-glass-elevated);
-  border: 1px solid var(--surface-glass-border);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.12), var(--app-inner-highlight);
   cursor: pointer;
   pointer-events: auto;
 }
@@ -1957,36 +1976,76 @@ pre.notefast-code-block:hover {
 
 .editor-wrapper {
   --editor-footer-inset: clamp(8px, 2.6vw, 14px);
-  --editor-footer-bottom: 10px;
-  --editor-footer-height: 46px;
-  --format-panel-rim: rgb(227 237 255 / 24%);
+  --editor-footer-bottom: 8px;
+  --editor-footer-height: 38px;
+}
+
+.app-shell {
+  --format-material: 56 57 64;
+  --format-depth: 87%;
+  --format-panel-rim: rgb(0 0 0 / 38%);
+  --format-glint: rgb(255 255 255 / 8%);
   --format-panel-section-line: rgb(227 237 255 / 17%);
   --format-panel-shadow: 0 3px 12px rgb(0 0 0 / 24%);
 }
 
+.title-bar-right,
 .format-dock-strip,
 .format-dock-options,
 .format-corner-btn {
-  background: var(--steady-glass-surface);
+  background: rgb(var(--format-material));
   border: 1px solid var(--format-panel-rim);
-  box-shadow: var(--glass-rim), var(--format-panel-shadow);
+  box-shadow: var(--format-panel-shadow);
+}
+
+/* Sample the note behind each surface once. Keep reflections under the controls. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :is(.title-bar-right, .format-dock-strip, .format-dock-options, .format-corner-btn) {
+    --format-opacity: calc(var(--format-depth) - var(--window-clarity, 0%) * .18);
+    --format-filter: blur(13px) saturate(135%);
+    -webkit-backdrop-filter: var(--format-filter);
+    backdrop-filter: var(--format-filter);
+    background:
+      radial-gradient(ellipse 45% 5px at var(--glint, 24%) 0%, var(--format-glint), transparent),
+      radial-gradient(ellipse 38% 4px at calc(100% - var(--glint, 24%)) 100%, var(--format-glint), transparent),
+      rgb(var(--format-material) / var(--format-opacity)) padding-box;
+    box-shadow:
+      inset 0 1px 1px var(--format-glint),
+      inset 0 -1px 1px rgb(255 255 255 / 4%),
+      var(--format-panel-shadow);
+  }
 }
 
 .format-dock-strip {
-  --format-button-width: clamp(26px, calc((100vw - 86px) / 9), 40px);
-  display: flex;
-  align-items: center;
+  container: format-strip / inline-size;
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 2px;
-  padding: 4px;
+  padding: 3px;
   border-radius: 999px;
 }
 
 .format-dock-strip .toolbar-btn {
   position: relative;
-  flex: none;
-  width: var(--format-button-width);
-  height: 36px;
+  width: 100%;
+  min-width: 0;
+  height: calc(var(--editor-footer-height) - 8px);
   padding: 0;
+}
+
+[data-theme="dark"] :is(.title-bar-btn, .format-corner-btn, .format-dock-strip .toolbar-btn) {
+  color: #d6d7df;
+}
+
+[data-theme="dark"] .format-dock-strip .toolbar-btn.is-active {
+  color: white;
+  background: color-mix(in srgb, var(--color-accent) 42%, #33343b);
+  border-color: rgb(255 255 255 / 14%);
+  box-shadow: none;
+}
+
+[data-theme="dark"] :is(.title-bar-btn, .format-corner-btn, .format-dock-strip .toolbar-btn):hover {
+  color: white;
 }
 
 .format-dock-strip .toolbar-btn > svg,
@@ -1999,9 +2058,7 @@ pre.notefast-code-block:hover {
 }
 
 .format-dock-strip .toolbar-btn > .format-group-chevron {
-  position: absolute;
-  inset-inline-end: 2px;
-  bottom: 3px;
+  margin-inline-start: 1px;
   width: 8px;
   height: 8px;
 }
@@ -2024,7 +2081,7 @@ pre.notefast-code-block:hover {
   max-height: min(52dvh, 320px);
   overflow: auto;
   overscroll-behavior: contain;
-  border-radius: 16px;
+  border-radius: 20px;
   padding: 8px;
 }
 
@@ -2049,28 +2106,34 @@ pre.notefast-code-block:hover {
   to { translate: 0 0; }
 }
 
-@media (max-width: 510px) {
-  .bottom-toolbar-corner-container.is-menu-open {
-    padding-inline: 0 44px;
+@container format-strip (max-width: 303px) {
+  .format-dock-strip .toolbar-btn > .format-group-chevron {
+    display: none;
   }
 }
 
-.light .editor-wrapper,
-[data-theme="light"] .editor-wrapper,
-[data-resolved-theme="light"] .editor-wrapper {
-  --format-panel-rim: rgb(62 79 104 / 30%);
+.light .app-shell,
+[data-theme="light"] .app-shell,
+[data-resolved-theme="light"] .app-shell {
+  --format-material: 255 254 250;
+  --format-depth: 57%;
+  --format-panel-rim: rgb(255 255 255 / 78%);
+  --format-glint: rgb(255 255 255 / 65%);
   --format-panel-section-line: rgb(62 79 104 / 20%);
-  --format-panel-shadow: 0 12px 30px rgb(35 54 78 / 20%);
+  --format-panel-shadow: 0 6px 18px rgb(55 43 23 / 14%);
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  :is(.format-dock-strip, .format-dock-options, .format-corner-btn) {
-    background: var(--surface-glass-elevated);
+  :is(.title-bar-right, .format-dock-strip, .format-dock-options, .format-corner-btn) {
+    background: rgb(var(--format-material));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
   }
 }
 
 @media (prefers-contrast: more) {
-  :is(.format-dock-strip, .format-dock-options, .format-corner-btn) {
+  :is(.title-bar-right, .format-dock-strip, .format-dock-options, .format-corner-btn) {
     border-color: var(--text-muted);
     --format-panel-section-line: var(--text-muted);
   }
@@ -2382,15 +2445,15 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 .command-palette {
-  padding-bottom: 12px;
+  padding-bottom: 8px;
 }
 
 .command-list {
   min-height: 0;
   max-height: 360px;
   overflow-y: auto;
-  padding: 6px 10px 8px;
-  scroll-padding-block: 6px 8px;
+  padding: 6px 10px;
+  scroll-padding-block: 6px;
   scrollbar-gutter: stable both-edges;
   overscroll-behavior: contain;
 }
@@ -2405,7 +2468,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   max-height: 38px;
   box-sizing: border-box;
   width: 100%;
-  border-radius: 18px;
+  border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -2477,7 +2540,6 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  margin-left: 8px;
 }
 
 .command-alias-badge {
@@ -3239,13 +3301,6 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   margin: auto;
 }
 
-.note-empty-art {
-  width: clamp(100px, 26vh, 154px);
-  height: auto;
-  margin-bottom: 14px;
-  filter: drop-shadow(0 7px 7px rgb(0 0 0 / 15%));
-}
-
 .note-empty-content .note-empty-create {
   display: inline-flex;
   align-items: center;
@@ -3571,9 +3626,10 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 
 /* Keyboard shortcuts */
 .shortcuts-modal-container {
-  --shortcuts-inset: clamp(12px, 4vw, 20px);
-  width: min(448px, calc(100% - 24px));
-  height: min(502px, calc(100dvh - 40px));
+  --shortcuts-inset: clamp(12px, 4vw, 16px);
+  width: min(400px, calc(100% - 24px));
+  height: min(430px, calc(100dvh - 40px));
+  border-radius: 23px;
   max-height: none;
   animation: overlayIn 120ms ease-out;
 }
@@ -3587,7 +3643,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 .shortcuts-modal-header {
-  padding: 14px var(--shortcuts-inset) 12px;
+  padding: 10px var(--shortcuts-inset) 8px;
   color: var(--text-primary);
 }
 
@@ -3625,7 +3681,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 .shortcuts-category-title {
-  padding: 14px 8px 6px;
+  padding: 10px 8px 4px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
@@ -3636,15 +3692,18 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 35px;
-  padding: 5px 8px;
+  min-height: 32px;
+  padding: 4px 8px;
   border-radius: 10px;
-  transition: background-color 100ms ease;
+  transition: none;
 }
 
-.shortcut-row:hover,
 .shortcuts-modal-header button:hover {
   background-color: color-mix(in srgb, var(--text-primary-base) 6%, transparent);
+}
+
+.shortcut-row[aria-selected="true"] {
+  background-color: color-mix(in srgb, var(--color-accent) 18%, var(--picker-control));
 }
 
 .shortcut-description {
@@ -3679,16 +3738,120 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 
 .shortcuts-modal-footer {
   justify-content: space-between;
-  padding: 10px var(--shortcuts-inset);
+  padding: 7px var(--shortcuts-inset);
   border-top: 1px solid var(--separator);
   color: var(--text-secondary);
   font-size: 12px;
 }
 
-.shortcuts-modal-footer .shortcut-key { font-size: 11px; }
+.shortcuts-modal-footer .shortcut-key { font-size: 11px; height: 21px; min-width: 21px; }
+.shortcuts-modal-footer .shortcuts-nav-hint { gap: 4px; }
+
+@media (max-width: 410px) {
+  .shortcuts-modal-footer { font-size: 11px; }
+  .shortcuts-modal-footer span { gap: 4px; }
+  .shortcuts-modal-footer .shortcuts-nav-hint { font-size: 0; }
+}
 
 @media (max-height: 430px) {
   .shortcuts-modal-header { padding-block: 6px; }
+}
+
+.shortcut-row[aria-haspopup="dialog"] { cursor: pointer; }
+.shortcut-row[aria-disabled="true"] .shortcut-description { color: var(--text-muted); }
+
+.shortcut-recorder-backdrop {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 18%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+.shortcut-recorder {
+  width: min(338px, calc(100% - 32px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  border-radius: 22px;
+  border: 1px solid var(--glass-control-border);
+  background: var(--steady-glass-surface);
+  box-shadow: var(--glass-rim), 0 14px 40px rgb(0 0 0 / 24%);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+
+.recorder-preview {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 26px 14px 21px;
+  text-align: center;
+}
+
+.recorder-keys { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.recorder-keys .shortcut-key {
+  font-size: 18px;
+  min-width: 36px;
+  height: 36px;
+  padding-inline: 8px;
+  border-radius: 9px;
+}
+
+.recorder-keys .hyper-key {
+  width: 36px;
+  padding: 0;
+}
+
+.shortcut-recorder footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 12px;
+  border-top: 1px solid var(--separator);
+  min-height: 54px;
+  font-size: 12px;
+}
+.shortcut-recorder footer strong {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+.shortcut-recorder footer > svg { flex: none; color: var(--text-muted); }
+.shortcut-recorder button, .shortcut-recorder footer span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 12px;
+  padding: 6px 9px;
+  min-height: 29px;
+  background: var(--glass-control-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.shortcut-recorder button:hover { background: var(--btn-liquid-bg-hover); }
+.recorder-preview button[aria-pressed="true"] {
+  color: var(--color-accent-text);
+  background: var(--color-accent-muted);
+}
+.shortcut-recorder .recorder-save:enabled { background: var(--text-primary-base); color: var(--app-bg); }
+.shortcut-recorder button:disabled { opacity: .48; cursor: default; }
+.shortcut-recorder[data-saved="true"] :is(.shortcut-key, footer span) {
+  background: rgb(16 185 129 / 14%);
+  color: #68e5bb;
+}
+.light .shortcut-recorder[data-saved="true"] :is(.shortcut-key, footer span) { color: #006948; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .shortcut-recorder { background: var(--app-bg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shortcut-recorder { animation: overlayIn 120ms ease-out; }
 }
 
 /* ── Character Count (Subtle iOS Status Bottom Center) ────── */
@@ -3697,14 +3860,13 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   bottom: var(--editor-footer-inset);
   inset-inline: var(--editor-footer-inset);
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  justify-items: center;
   align-items: center;
   z-index: 20;
   pointer-events: none;
 }
 
-.editor-char-count, .editor-resource-usage {
-  justify-self: center;
+.editor-char-count {
   font-size: 14px;
   line-height: 1.35;
   font-weight: 600;
@@ -3718,28 +3880,34 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   transition: opacity 0.15s ease, color 0.2s ease;
 }
 
-body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointer-events: none; }
-
-.editor-resource-usage {
-  grid-column: 1;
-  grid-row: 1;
-  justify-self: start;
-}
-
-.editor-char-count { grid-column: 2; grid-row: 1; }
-
 @media (max-width: 560px) {
-  .editor-char-count, .editor-resource-usage { font-size: 13px; }
+  .editor-char-count { font-size: 13px; }
 }
 
 /* ── Format Popover Theme & Font Row ───────────────────────── */
+.format-dock-options:has(.toolbar-theme-row) {
+  width: 386px;
+  container: appearance / inline-size;
+  padding: 14px;
+}
+
 .toolbar-theme-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 1fr minmax(0, 108px);
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 4px 2px 2px 2px;
+  gap: 10px;
+}
+
+@container appearance (max-width: 343px) {
+  .toolbar-theme-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+
+  .toolbar-accent-group {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 
 /* Theme Mode Pill Group (Dark, Light, System) */
@@ -3751,7 +3919,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   background: var(--btn-liquid-bg);
   border: 1px solid var(--surface-glass-border);
   border-radius: 9999px;
-  box-shadow: inset 0 1px 1px 0 rgba(0, 0, 0, 0.1);
+  box-shadow: var(--btn-liquid-shadow);
 }
 
 .theme-mode-btn {
@@ -3788,42 +3956,40 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 .toolbar-accent-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
 }
 
 .accent-color-btn {
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  cursor: pointer;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
   padding: 0;
-  outline: none;
-  transition: transform 0.1s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.1s ease;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.accent-color-btn:hover {
-  transform: scale(1.18);
-}
-
-.accent-color-btn.is-selected {
-  border-color: var(--text-primary);
-  transform: scale(1.12);
-  box-shadow: 0 0 7px var(--color-accent-glow);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 .accent-color-btn-dot {
-  width: 100%;
-  height: 100%;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
+  transition: transform 120ms ease;
+}
+
+.accent-color-btn:hover .accent-color-btn-dot {
+  transform: scale(1.08);
+}
+
+.accent-color-btn.is-selected .accent-color-btn-dot {
+  box-shadow: 0 0 0 2px white, 0 0 0 3px var(--color-accent);
 }
 
 .toolbar-font-btn {
   display: inline-flex;
+  justify-content: space-between;
+  height: 28px;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   padding: 3px 9px;
@@ -3839,21 +4005,44 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   user-select: none;
 }
 
+.toolbar-font-btn span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toolbar-font-btn svg {
+  flex: none;
+}
+
 .toolbar-font-btn:hover {
   background: var(--btn-liquid-bg-hover);
   color: var(--text-primary);
 }
 
+.toolbar-font-btn[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+
 .toolbar-font-dropdown {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--separator);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.toolbar-font-dropdown,
+.format-dock-options .glass-clarity-control {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--format-panel-section-line);
 }
 
 .toolbar-font-item {
-  padding: 5px 8px;
+  display: grid;
+  place-items: center;
+  height: 30px;
+  line-height: 1.2;
+  padding: 0 4px;
   background: var(--btn-liquid-bg);
   border: 1px solid var(--btn-liquid-border);
   border-radius: 9999px;
@@ -3861,13 +4050,12 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   font-size: 11px;
   text-align: center;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: color 0.12s ease;
   white-space: nowrap;
   user-select: none;
 }
 
 .toolbar-font-item:hover {
-  background: var(--btn-liquid-bg-hover);
   color: var(--text-primary);
 }
 
@@ -4095,10 +4283,10 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   --settings-control: #1c1c1c;
   --settings-control-hover: #282828;
   --settings-divider: #2a2a2a;
-  --settings-canvas-opacity: 90%;
+  --settings-canvas-opacity: 84%;
   --settings-edge: #ffffff10;
   --settings-sheen: transparent;
-  --settings-glass-shine: #24242466;
+  --settings-glass-shine: #ffffff0e;
   --settings-glass-rim: inset 0 1px 0 #ffffff0d, inset 0 -1px 2px #0008;
   --settings-glass-hover: #ffffff08;
   --settings-scroll-thumb: #444;
@@ -4123,6 +4311,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
   @apply relative grid size-full overflow-hidden select-none;
   --settings-title-height: 64px;
+  --settings-header-inset: 15px; /* sidebar margin + border + padding */
   grid-template: var(--settings-title-height) minmax(0, 1fr) / var(--settings-sidebar-size) minmax(0, 1fr);
   /* The native Settings window supplies the backdrop behind this fixed tint. */
   background: radial-gradient(ellipse at 0 0, var(--settings-sheen), transparent 62%),
@@ -4135,12 +4324,12 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 }
 
 [data-resolved-theme="light"] .settings-window-root {
-  --settings-canvas: #f4f4f6;
-  --settings-group: #fafafb;
-  --settings-control: #ebebee;
-  --settings-control-hover: #e0e0e5;
-  --settings-divider: #dedee4;
-  --settings-canvas-opacity: 82%;
+  --settings-canvas: var(--app-bg);
+  --settings-group: #fffefa;
+  --settings-control: #efede8;
+  --settings-control-hover: #e6e3dd;
+  --settings-divider: #e3e0da;
+  --settings-canvas-opacity: 76%;
   --settings-edge: rgb(0 0 0 / 14%);
   --settings-sheen: rgb(255 255 255 / 52%);
   --settings-glass-shine: var(--update-shine);
@@ -4174,7 +4363,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 .settings-header-left {
   @apply flex shrink-0 items-center;
-  height: calc(var(--settings-title-height) - 15px);
+  height: calc(var(--settings-title-height) - var(--settings-header-inset));
   margin: 0 0 6px 5px;
 }
 
@@ -4228,9 +4417,15 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 .settings-window-control:focus-visible svg { opacity: 1; }
 
 .settings-window-title {
-  @apply grid place-items-center text-[17px] font-semibold tracking-tight;
-  padding-top: 15px;
-  line-height: 30px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding-top: var(--settings-header-inset);
+  font-family: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.16;
+  letter-spacing: -0.02em;
   -webkit-app-region: drag;
 }
 
@@ -4667,7 +4862,8 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   background: transparent;
 }
 
-.browser-picker-option:is(:hover, :focus-visible):not(:disabled) {
+.browser-picker-option:focus-visible:not(:disabled),
+.browser-picker-menu:not(:has(:focus-visible)) .browser-picker-option:hover:not(:disabled) {
   background: var(--settings-control-hover);
 }
 
@@ -4805,12 +5001,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 
 
-.format-dock-options .glass-clarity-control {
-  padding: 8px 6px 2px;
-  margin-top: 6px;
-  border-top: 1px solid var(--format-panel-section-line);
-}
-
 .glass-clarity-header,
 .glass-clarity-header label,
 .glass-clarity-scale {
@@ -4864,18 +5054,68 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   );
 }
 
-.glass-clarity-slider::-webkit-slider-thumb {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 20px;
-  height: 15px;
-  margin-top: -5px;
-  border-radius: 999px;
-  border: 1px solid var(--btn-liquid-border);
-  background: var(--text-primary-base);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 28%);
+/* Keep the native range as the only interaction target. Its thumb
+   travels between centers inset by half its width, even at 0 and 100%. */
+.clarity-range {
+  position: relative;
+  --thumb-width: 24px;
 }
 
+.clarity-range .glass-clarity-slider {
+  height: 30px;
+}
+
+.clarity-range .glass-clarity-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--thumb-width);
+  height: 16px;
+  background: transparent;
+  border: 0;
+  margin-top: -5.5px;
+}
+
+.clarity-lens-path {
+  position: absolute;
+  inset: 50% calc(var(--thumb-width) / 2) auto;
+  pointer-events: none;
+}
+
+.clarity-lens {
+  position: absolute;
+  width: var(--thumb-width);
+  height: 16px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: linear-gradient(white, #f6f6f7);
+  border: 1px solid rgb(0 0 0 / 10%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 22%), 0 2px 6px rgb(0 0 0 / 10%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .clarity-lens {
+    transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+  }
+}
+
+.glass-clarity-slider:active + .clarity-lens-path .clarity-lens {
+  transform: translate(-50%, -50%) scale(1.38, 1.4);
+  -webkit-backdrop-filter: blur(1.4px) saturate(1.7);
+  backdrop-filter: blur(1.4px) saturate(1.7);
+  background:
+    radial-gradient(ellipse at 30% 0%, #ffffffa8, transparent 46%),
+    linear-gradient(165deg, #ffffff26, transparent 57%, #ffffff50);
+  border-color: #ffffffba;
+  box-shadow: inset 0 1px 1px #fffd, inset 0 -1px 2px #ffffff80,
+    inset 0 0 3px #0002, 0 1px 2px #0003, 0 3px 7px #0002;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .glass-clarity-slider:active + .clarity-lens-path .clarity-lens {
+    background: white;
+    transform: translate(-50%, -50%) scale(1.12);
+  }
+}
 
 /* Both Settings ranges share a track, thumb, and percentage readout. */
 .settings-opacity-control {
@@ -4911,7 +5151,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   box-shadow: inset 0 1px 1px rgb(0 0 0 / 9%);
 }
 
-.settings-window-root input[type="range"]::-webkit-slider-thumb {
+.settings-window-root .settings-range-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 24px;
@@ -4923,7 +5163,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   box-shadow: 0 1px 3px rgb(0 0 0 / 28%), 0 2px 6px rgb(0 0 0 / 12%);
 }
 
-.settings-window-root input[type="range"]:active::-webkit-slider-thumb {
+.settings-window-root .settings-range-slider:active::-webkit-slider-thumb {
   box-shadow: 0 1px 4px rgb(0 0 0 / 28%), 0 0 0 4px var(--settings-edge);
 }
 
@@ -4964,7 +5204,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   align-items: center;
   justify-content: space-between;
   @apply min-h-10 gap-3 px-3 py-1.5;
-  transition: background-color 140ms ease;
 }
 
 .settings-command-row.is-disabled .settings-cmd-title,
@@ -5506,7 +5745,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
     --settings-divider: color-mix(in srgb, var(--update-ink) 11%, transparent);
     --settings-control: color-mix(in srgb, var(--update-ink) 6%, transparent);
     --settings-control-hover: color-mix(in srgb, var(--update-ink) 10%, transparent);
-    --settings-lens: radial-gradient(ellipse 68% 42% at 35% 0%, var(--settings-glass-shine), transparent);
+    --settings-lens: radial-gradient(ellipse 70% 15px at 35% 0%, var(--settings-glass-shine), transparent);
     --settings-lift: var(--settings-glass-rim), 0 2px 6px #00000012;
   }
 
@@ -5531,7 +5770,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   /* The sidebar sits directly on the native glass. A second backdrop
      filter can sample the neighboring scroll layer during repaint. */
   .settings-header-bar {
-    background: color-mix(in srgb, var(--settings-group) 60%, transparent);
+    background: var(--settings-lens), color-mix(in srgb, var(--settings-group) 52%, transparent);
     box-shadow: var(--settings-glass-rim), 0 4px 12px #0000000d;
     isolation: isolate;
   }
@@ -5547,7 +5786,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   }
 
   .settings-sidebar-item { border-radius: 14px; }
-  .settings-sidebar-item:hover { background-color: var(--settings-glass-hover); }
   .settings-sidebar-item[aria-current="page"] {
     background: var(--settings-lens), var(--settings-control-hover);
   }
@@ -5723,10 +5961,13 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 }
 
 .command-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  line-height: 1;
   font-size: 10px;
   font-weight: 600;
-  padding: 1.5px 7px;
-  margin-left: 8px;
+  padding: 0 7px;
   border-radius: 9999px;
   background: var(--btn-liquid-bg);
   border: 1px solid var(--btn-liquid-border);
@@ -5933,7 +6174,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 .light .md-viewer-toolbar,
 [data-resolved-theme="light"] .md-viewer-toolbar {
-  background: #f8fafc !important;
+  background: var(--app-bg) !important;
   border-bottom: 1px solid rgba(0, 0, 0, 0.08) !important;
 }
 
@@ -6011,7 +6252,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 .light .md-viewer-raw,
 [data-resolved-theme="light"] .md-viewer-raw {
-  background: #f8fafc !important;
+  background: var(--app-bg) !important;
   border: 1px solid rgba(0, 0, 0, 0.09) !important;
   color: #0f172a !important;
 }
@@ -6041,7 +6282,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 .light .md-viewer-footer,
 [data-resolved-theme="light"] .md-viewer-footer {
-  background: #f8fafc !important;
+  background: var(--app-bg) !important;
   border-top: 1px solid rgba(0, 0, 0, 0.08) !important;
 }
 
@@ -6920,7 +7161,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 }
 
 .editor-context-menu-item.is-submenu-open:not(.is-highlighted):not(:disabled) {
-  background: var(--glass-control-bg);
   color: var(--text-primary);
 }
 
@@ -7058,6 +7298,9 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 
 /* ── Accessibility & Reduced Constraints ─────────────────── */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-note-glass="native"] .app-shell {
+    background: rgb(var(--app-bg-rgb));
+  }
   .app-shell {
     --window-clarity: 0%;
   }
@@ -7271,10 +7514,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   min-width: 0;
   gap: 9px;
   padding-inline-start: 4px;
-}
-
-.trash-row:focus-within {
-  background: var(--color-accent-muted);
 }
 
 .trash-initial-placeholder {
@@ -7592,7 +7831,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 35px rgba(0,0,0,.35);
 }
 .crop-aspect-option { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 38px; padding: 0 12px; border: 0; border-radius: 13px; background: transparent; color: #f2f5fb; font-size: 14px; text-align: left; cursor: pointer; }
-.crop-aspect-option:hover { background: rgba(255,255,255,.12); }
 .crop-aspect-option.is-selected { background: rgba(25,154,241,.25); color: #b6e4ff; }
 @media (max-width: 720px) {
   .crop-header { grid-template-columns: 1fr auto; gap: 10px; padding: 10px 14px; }
@@ -7621,7 +7859,6 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
 :is(.light, [data-theme="light"], [data-resolved-theme="light"]) .crop-save { color: white; background: rgba(0,110,220,.85); }
 :is(.light, [data-theme="light"], [data-resolved-theme="light"]) .crop-aspect-menu { background: rgba(245,248,252,.88); border-color: rgba(255,255,255,.8); }
 :is(.light, [data-theme="light"], [data-resolved-theme="light"]) .crop-aspect-option { color: #182235; }
-:is(.light, [data-theme="light"], [data-resolved-theme="light"]) .crop-aspect-option:hover { background: rgba(20,70,120,.10); }
 :is(.light, [data-theme="light"], [data-resolved-theme="light"]) .crop-aspect-option.is-selected { color: #0068a9; background: rgba(0,143,234,.16); }
 @media (prefers-reduced-transparency: reduce) { .crop-panel { background: #292c35; } :is(.light, [data-theme="light"], [data-resolved-theme="light"]) .crop-panel { background: #eef2f7; } }
 
@@ -7725,8 +7962,7 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   font-size: 13px;
   text-align: left;
 }
-.internal-note-picker-row[data-active="true"],
-.internal-note-picker-row:focus-visible {
+.internal-note-picker-row[data-active="true"] {
   border-color: color-mix(in srgb, var(--color-accent) 35%, transparent);
   background: color-mix(in srgb, var(--color-accent) 19%, var(--link-field));
 }
@@ -7845,8 +8081,75 @@ body:has(.command-overlay) .editor-status-footer .editor-resource-usage { pointe
   outline: none;
 }
 
-:is(button, select, summary, input:is([type="checkbox"], [type="radio"]), [role="button"], [role="option"]):not(.settings-sidebar-item, .settings-window-control, .close-btn-x, .fullscreen-btn):focus-visible,
+:is(button, select, summary, input:is([type="checkbox"], [type="radio"]), [role="button"], [role="option"]):not(
+  .settings-sidebar-item, .settings-window-control, .close-btn-x, .fullscreen-btn,
+  .command-item, .smart-search-item, .shortcut-row, .slash-command-item,
+  .editor-context-menu-item, .internal-note-picker-row, .browser-picker-option,
+  .crop-aspect-option, .toolbar-font-item
+):focus-visible,
 .settings-switch:has(input:focus-visible) .settings-slider {
   outline: none;
   box-shadow: inset 0 0 0 1000px color-mix(in srgb, var(--text-primary-base) 14%, transparent);
+}
+
+/* Keyboard focus can remain on a different control after pointer navigation.
+   Reserve the row fill for the single navigation target. */
+:is(
+  .command-item, .smart-search-item, .shortcut-row, .slash-command-item,
+  .editor-context-menu-item, .internal-note-picker-row, .browser-picker-option,
+  .crop-aspect-option, .toolbar-font-item
+):focus-visible {
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:is(.is-selected, .is-highlighted, [aria-selected], [data-active])[data-menu-moving] {
+  position: relative;
+  isolation: isolate;
+  overflow: visible;
+  background: transparent !important;
+  border-color: transparent !important;
+}
+
+:where(.is-selected, .is-highlighted, [aria-selected="true"], [data-active="true"])[data-menu-moving]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--glass-item-hover-bg);
+  transform: translate3d(0, var(--selection-y), 0);
+  will-change: transform;
+}
+
+:is(.command-item, .smart-search-item, .internal-note-picker-row, .code-lang-item)[data-menu-moving]::before {
+  inset: -1px;
+  background: var(--color-accent-muted);
+  border: 1px solid var(--color-accent-border);
+}
+
+.code-lang-item[data-menu-moving]::before { background: var(--glass-item-selected-bg); }
+.shortcut-row[data-menu-moving]::before {
+  background: color-mix(in srgb, var(--color-accent) 18%, var(--picker-control));
+}
+.internal-note-picker-row[data-menu-moving]::before {
+  background: color-mix(in srgb, var(--color-accent) 19%, var(--link-field));
+  border-color: color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.command-item-icon, .shortcut-keys, .slash-command-item-icon, .smart-search-item-icon) {
+    transition: transform 120ms ease-out, color 100ms ease-out;
+  }
+
+  :is(.command-item, .smart-search-item, .slash-command-item).is-selected
+    :is(.command-item-icon, .smart-search-item-icon, .slash-command-item-icon) {
+    transform: scale(1.06);
+  }
+
+  .shortcut-row[aria-selected="true"] .shortcut-keys {
+    transform: translateX(-2px);
+  }
 }

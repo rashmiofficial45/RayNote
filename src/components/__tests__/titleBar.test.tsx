@@ -91,6 +91,7 @@ describe("TitleBar UI Component", () => {
 
     const titleEl = container.querySelector(".title-text");
     expect(titleEl?.textContent).toBe("Untitled");
+    expect(titleEl?.querySelector("[data-untitled]")).not.toBeNull();
   });
 
   it("shows the read-only icon before the title only for a read-only note", () => {
@@ -103,6 +104,8 @@ describe("TitleBar UI Component", () => {
     };
     renderTitle(true);
     const title = container.querySelector(".title-text-content");
+    expect(title?.getAttribute("title")).toBe("Meeting notes");
+    expect(title?.hasAttribute("data-untitled")).toBe(false);
     expect(title?.previousElementSibling?.getAttribute("aria-label")).toBe("Read-only note");
     renderTitle(false);
     expect(container.querySelector('[aria-label="Read-only note"]')).toBeNull();

@@ -1,4 +1,4 @@
-import { Extension } from "@tiptap/react";
+import { type Editor, Extension } from "@tiptap/react";
 import { NodeSelection, Selection, TextSelection, Plugin, PluginKey } from "@tiptap/pm/state";
 import { joinBackward } from "@tiptap/pm/commands";
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
@@ -14,7 +14,41 @@ import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
 import { matchesEvent } from "../lib/settingsSync";
 import { getStoredCommandsConfig, DEFAULT_COMMANDS } from "../lib/commandsConfig";
 
+function editLink(editor: Editor) {
+  if (editor.isEditable) {
+    window.dispatchEvent(new CustomEvent("raynote:open-link-popover", { detail: { mode: "edit" } }));
+  }
+  return true;
+}
+
+function toggleTaskOrExitCode(editor: Editor) {
+  if (editor.isActive("codeBlock")) {
+    return editor.commands.exitCode();
+  }
+  if (editor.isActive("taskItem")) {
+    const { state, dispatch } = editor.view;
+    const { $from } = state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "taskItem") {
+        const pos = $from.before(d);
+        dispatch(
+          state.tr.setNodeMarkup(pos, undefined, {
+            ...node.attrs,
+            checked: !node.attrs.checked,
+          })
+        );
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 const DYNAMIC_EDITOR_ACTIONS: Record<string, (editor: any) => boolean | void> = {
+  link: editLink,
+  paragraph: (editor) => editor.commands.setParagraph(),
+  toggle_task: toggleTaskOrExitCode,
   bold: (editor) => smartToggleMark(editor, "bold"),
   italic: (editor) => smartToggleMark(editor, "italic"),
   underline: (editor) => smartToggleMark(editor, "underline"),
@@ -53,8 +87,8 @@ export const ShortcutsExtension = Extension.create({
               const cmd = config.find((c) => c.id === actionId);
               if (cmd && cmd.enabled !== false && cmd.hotkey && !(actionId === "divider" && cmd.hotkey === "---")) {
                 if (matchesEvent(event, cmd.hotkey)) {
-                  actionFn(editor);
-                  return true;
+                  const handled = actionFn(editor);
+                  return actionId !== "toggle_task" || handled !== false;
                 }
               }
             }
@@ -137,50 +171,9 @@ export const ShortcutsExtension = Extension.create({
         return this.editor.commands.unsetCode();
       },
 
-      // Insert or edit a link with ⌘L. ⌘K belongs to the command palette.
-      "Mod-l": () => {
-        if (!this.editor.isEditable) return true;
-        window.dispatchEvent(
-          new CustomEvent("raynote:open-link-popover", {
-            detail: { mode: "edit" },
-          })
-        );
-        return true;
-      },
-      "Mod-Shift-k": () => {
-        if (!this.editor.isEditable) return true;
-        window.dispatchEvent(
-          new CustomEvent("raynote:open-link-popover", {
-            detail: { mode: "edit" },
-          })
-        );
-        return true;
-      },
-
-      // Mod-Enter: exit code block or toggle TaskItem checkbox
-      "Mod-Enter": () => {
-        if (this.editor.isActive("codeBlock")) {
-          return this.editor.commands.exitCode();
-        }
-        if (this.editor.isActive("taskItem")) {
-          const { state, dispatch } = this.editor.view;
-          const { $from } = state.selection;
-          for (let d = $from.depth; d > 0; d--) {
-            const node = $from.node(d);
-            if (node.type.name === "taskItem") {
-              const pos = $from.before(d);
-              dispatch(
-                state.tr.setNodeMarkup(pos, undefined, {
-                  ...node.attrs,
-                  checked: !node.attrs.checked,
-                })
-              );
-              return true;
-            }
-          }
-        }
-        return false;
-      },
+      "Mod-l": () => editLink(this.editor),
+      "Mod-Shift-k": () => editLink(this.editor),
+      "Mod-Enter": () => toggleTaskOrExitCode(this.editor),
       "Shift-Enter": () => {
         if (this.editor.isActive("codeBlock")) {
           return this.editor.commands.exitCode();

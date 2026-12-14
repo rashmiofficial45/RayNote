@@ -76,8 +76,8 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
 
     const bounds = viewport.getBoundingClientRect();
     const top = Math.max(bounds.top, bar.getBoundingClientRect().bottom) + 8;
-    const scrim = viewport.parentElement?.querySelector(":scope > .app-bottom-blend");
-    const bottom = Math.min(bounds.bottom, scrim?.getBoundingClientRect().top ?? bounds.bottom) - 8;
+    const footerFade = parseFloat(getComputedStyle(viewport).getPropertyValue("--footer-fade")) || 0;
+    const bottom = bounds.bottom - footerFade - 8;
     if (bottom <= top) return;
 
     const target = editor.view.coordsAtPos(match.from);

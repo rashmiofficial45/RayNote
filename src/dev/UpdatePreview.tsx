@@ -83,7 +83,6 @@ export default function UpdatePreview() {
               <Copy size={15} /><Trash2 size={15} /><Command size={15} />
             </div>
           </div>
-          <div className="app-top-blend" aria-hidden="true" />
           {stage === "available" && !dismissed && <UpdateBanner version={VERSION} onView={viewUpdate} onLater={() => setDismissed(true)} />}
           <div className="update-preview-note-content" data-scroll-container>
             <div className="tiptap" contentEditable suppressContentEditableWarning aria-label="Sample note">

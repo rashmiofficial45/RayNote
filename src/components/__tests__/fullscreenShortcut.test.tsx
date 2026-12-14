@@ -100,6 +100,48 @@ describe("Fullscreen Shortcut & Hyper Key Integration", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it("routes typing from dialog controls to search and moves through filtered rows", () => {
+    act(() => root.render(<ShortcutsModal isOpen onClose={vi.fn()} />));
+    const input = container.querySelector("input")!;
+    const close = container.querySelector<HTMLButtonElement>('[aria-label="Close shortcuts"]')!;
+    const active = () => container.querySelector('[aria-selected="true"]');
+    const press = (key: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+      act(() => { document.activeElement!.dispatchEvent(event); });
+      return event;
+    };
+
+    close.focus();
+    expect(press("n", { metaKey: true }).defaultPrevented).toBe(false);
+    expect(press("n", { isComposing: true }).defaultPrevented).toBe(false);
+    expect(input.value).toBe("");
+    press("n");
+    expect(document.activeElement).toBe(input);
+    close.focus();
+    press("o");
+    expect(input.value).toBe("no");
+    expect(active()?.textContent).toContain("New Note");
+    expect(press("ArrowDown").defaultPrevented).toBe(true);
+    expect(active()?.textContent).toContain("Duplicate Note");
+    expect(input.getAttribute("aria-activedescendant")).toBe(active()?.id);
+    close.focus();
+    press("ArrowUp");
+    expect(document.activeElement).toBe(input);
+    expect(active()?.textContent).toContain("New Note");
+    press("ArrowUp");
+    const rows = container.querySelectorAll(".shortcut-row");
+    expect(active()).toBe(rows[rows.length - 1]);
+    press("ArrowDown");
+    expect(active()?.textContent).toContain("New Note");
+    close.focus();
+    press("z");
+    expect(press("ArrowDown").defaultPrevented).toBe(true);
+    expect(active()).toBeNull();
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    act(() => root.render(<ShortcutsModal isOpen={false} onClose={vi.fn()} />));
+    expect(press("ArrowDown").defaultPrevented).toBe(false);
+  });
+
   it("splits hotkey with Hyper modifier into badge symbols", () => {
     expect(splitHotkeyToKeys("✦F")).toEqual(["✦", "F"]);
     expect(splitHotkeyToKeys("⌃F")).toEqual(["⌃", "F"]);

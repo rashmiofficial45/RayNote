@@ -362,22 +362,13 @@ export const CommandList = forwardRef<CommandListRef, CommandListProps>(
     }
 
     useLayoutEffect(() => {
-      if (selectionFromPointer.current) {
-        selectionFromPointer.current = false;
-        return;
-      }
-      const container = containerRef.current;
-      if (!container) return;
-      if (selectedIndex === 0) {
-        container.scrollTop = 0;
-        return;
-      }
-      if (selectedIndex === items.length - 1) {
-        container.scrollTop = container.scrollHeight;
-        return;
-      }
-      const selectedEl = container.children[selectedIndex] as HTMLElement;
-      revealMenuItem(container, selectedEl);
+      const pointer = selectionFromPointer.current;
+      selectionFromPointer.current = false;
+      const list = containerRef.current;
+      if (!list) return;
+      const row = list.children[selectedIndex] as HTMLElement | undefined;
+      revealMenuItem(list, row, 0,
+        pointer ? "hover" : selectedIndex === 0 ? "first" : selectedIndex === items.length - 1 ? "last" : undefined);
     }, [selectedIndex, items]);
 
     const selectItem = useCallback(

@@ -186,6 +186,8 @@ describe("BottomToolbar UI Component", () => {
     });
 
     expect(setAccentSpy).toHaveBeenCalledWith("emerald");
+    expect(emeraldBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelectorAll('.accent-color-btn[aria-pressed="true"]')).toHaveLength(1);
   });
 
   it("opens font dropdown and selects font option", () => {

@@ -2,12 +2,10 @@ pub mod database;
 pub mod search;
 pub mod commands;
 mod window_geometry;
-mod resource_usage;
 mod web_browsers;
 mod clipboard_menu;
 #[cfg(target_os = "macos")]
 mod updates;
-use resource_usage::get_resource_sample;
 
 use database::Database;
 use commands::*;
@@ -31,10 +29,16 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_nspanel::{tauri_panel, WebviewWindowExt};
 
 #[cfg(target_os = "macos")]
-pub(crate) fn install_window_glass(window: &tauri::WebviewWindow, radius: f64, strength: f64) {
+pub(crate) enum WindowGlass {
+    Note,
+    Settings,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn install_window_glass(window: &tauri::WebviewWindow, style: WindowGlass) {
     use objc2::{msg_send, runtime::AnyObject};
     use objc2_app_kit::{
-        NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+        NSAutoresizingMaskOptions, NSGlassEffectView, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
         NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode,
     };
     use tauri_nspanel::objc2_foundation::MainThreadMarker;
@@ -46,16 +50,50 @@ pub(crate) fn install_window_glass(window: &tauri::WebviewWindow, radius: f64, s
         let Some(window) = (unsafe { ptr.cast::<NSWindow>().as_ref() }) else { return };
         let Some(content) = window.contentView() else { return };
 
-        // NSGlassEffectView has no active-state override. Keep the behind-window
-        // material active, and blend in just enough blur to soften the live backdrop.
+        if matches!(style, WindowGlass::Note) {
+            // Apply after NSPanel conversion. A separate WindowServer shadow
+            // can retain the previous frame as the transparent panel shrinks.
+            window.setHasShadow(false);
+            // Clip WebKit and the native material together, including between
+            // AppKit resizing the host and WebKit painting the next frame.
+            content.setWantsLayer(true);
+            unsafe {
+                let layer: *mut AnyObject = msg_send![&*content, layer];
+                if let Some(layer) = layer.as_ref() {
+                    let _: () = msg_send![layer, setCornerRadius: 28.0_f64];
+                    let _: () = msg_send![layer, setMasksToBounds: true];
+                }
+            }
+        }
+
+        let resize = NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewHeightSizable;
+        // Only the desktop sits behind this lens. Keep WebKit and its controls
+        // above the material so the lens never samples the note itself.
+        if matches!(style, WindowGlass::Note) && objc2::available!(macos = 26.0) {
+            let lens = NSGlassEffectView::initWithFrame(mtm.alloc(), content.bounds());
+            // Keep the tint in the same resize transaction as the lens.
+            // WebKit can present a previous-sized frame during a fast drag.
+            let tint = NSView::initWithFrame(mtm.alloc(), content.bounds());
+            tint.setWantsLayer(true);
+            tint.setAutoresizingMask(resize);
+            lens.setContentView(Some(&tint));
+            lens.setCornerRadius(28.0);
+            lens.setAutoresizingMask(resize);
+            content.addSubview_positioned_relativeTo(&lens, NSWindowOrderingMode::Below, None::<&NSView>);
+            return;
+        }
+
+        let (material, radius, strength): (_, f64, f64) = match style {
+            WindowGlass::Note => (NSVisualEffectMaterial::Sidebar, 28.0, 1.0),
+            WindowGlass::Settings => (NSVisualEffectMaterial::WindowBackground, 22.0, 0.70),
+        };
         let backdrop = NSVisualEffectView::initWithFrame(mtm.alloc(), content.bounds());
-        backdrop.setMaterial(NSVisualEffectMaterial::WindowBackground);
+        backdrop.setMaterial(material);
         backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         backdrop.setState(NSVisualEffectState::Active);
         backdrop.setAlphaValue(strength);
-        backdrop.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
+        backdrop.setAutoresizingMask(resize);
         backdrop.setWantsLayer(true);
         unsafe {
             let layer: *mut AnyObject = msg_send![&*backdrop, layer];
@@ -66,6 +104,56 @@ pub(crate) fn install_window_glass(window: &tauri::WebviewWindow, radius: f64, s
         }
         content.addSubview_positioned_relativeTo(&backdrop, NSWindowOrderingMode::Below, None::<&NSView>);
     });
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn set_note_glass_appearance(window: tauri::WebviewWindow, dark: bool, clarity: u8) -> Result<bool, String> {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSGlassEffectView, NSVisualEffectView, NSWindow,
+    };
+    use tauri_nspanel::objc2_foundation::MainThreadMarker;
+
+    if window.label() != "main" {
+        return Ok(false);
+    }
+    let _mtm = MainThreadMarker::new().ok_or("Glass appearance requires the main thread")?;
+    let native = window.ns_window().map_err(|e| e.to_string())?;
+    // Only override the backdrop so WebKit can still track system theme changes.
+    let native = unsafe { native.cast::<NSWindow>().as_ref() }.ok_or("Missing note window")?;
+    let content = native.contentView().ok_or("Missing note content view")?;
+    let name = unsafe {
+        if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua }
+    };
+    let appearance = NSAppearance::appearanceNamed(name).ok_or("Missing system appearance")?;
+    for view in content.subviews().iter() {
+        let glass = objc2::available!(macos = 26.0)
+            && view.downcast_ref::<NSGlassEffectView>().is_some();
+        if glass || view.downcast_ref::<NSVisualEffectView>().is_some() {
+            view.setAppearance(Some(&appearance));
+            if glass {
+                use objc2_app_kit::NSColor;
+                let lens = view.downcast_ref::<NSGlassEffectView>().ok_or("Missing lens")?;
+                let tint = lens.contentView().ok_or("Missing tint view")?;
+                let (r, g, b, transmission) = if dark {
+                    (22.0_f64, 22.0_f64, 26.0_f64, 0.48)
+                } else {
+                    (251.0, 250.0, 247.0, 0.70)
+                };
+                let alpha = 1.0 - transmission * f64::from(clarity.min(100)) / 100.0;
+                let color = NSColor::colorWithSRGBRed_green_blue_alpha(
+                    r / 255.0, g / 255.0, b / 255.0, alpha,
+                );
+                let layer = tint.layer().ok_or("Missing tint layer")?;
+                unsafe {
+                    let _: () = objc2::msg_send![&*layer, setBackgroundColor: &*color.CGColor()];
+                }
+            }
+            return Ok(glass);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(target_os = "macos")]
@@ -662,7 +750,7 @@ pub fn run() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 setup_macos_panel(app);
                 if let Some(window) = app.get_webview_window("main") {
-                    install_window_glass(&window, 28.0, 0.22);
+                    install_window_glass(&window, WindowGlass::Note);
                     stage_window_for_render(&window);
                     watch_panel_leave(window);
                 }
@@ -687,6 +775,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
+            set_note_glass_appearance,
+            #[cfg(target_os = "macos")]
             updates::get_app_update_state,
             #[cfg(target_os = "macos")]
             updates::check_for_app_update,
@@ -694,7 +784,6 @@ pub fn run() {
             updates::install_app_update,
             get_all_notes,
             get_app_architecture,
-            get_resource_sample,
             web_browsers::list_web_browsers,
             web_browsers::open_web_link_in_browser,
             clipboard_menu::set_clipboard_menu_shortcuts,

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./storage";
 /**
  * NoteFast Design System & Theme Engine (theme.ts)
@@ -90,6 +91,20 @@ export function applyThemeMode(mode: ThemeMode): void {
   root.dataset.themeMode = mode;
   root.dataset.resolvedTheme = resolvedTheme;
   root.style.colorScheme = resolvedTheme;
+  syncNoteGlass(root);
+}
+
+function syncNoteGlass(root: HTMLElement): void {
+  if ("__TAURI_INTERNALS__" in window && document.querySelector(".app-shell")) {
+    void invoke<boolean>("set_note_glass_appearance", {
+      dark: root.dataset.theme === "dark",
+      clarity: Number(root.dataset.glassClarity ?? getStoredGlassClarity()),
+    }).then((native) => {
+      if (native) root.dataset.noteGlass = "native";
+    }).catch(() => {
+      delete root.dataset.noteGlass;
+    });
+  }
 }
 
 /**
@@ -228,6 +243,7 @@ export function applyGlassClarity(value: number, changedAt?: number): void {
   if (root.dataset.glassClarity === String(clarity)) return;
   root.dataset.glassClarity = String(clarity);
   root.style.setProperty("--app-glass-clarity", `${clarity}%`);
+  syncNoteGlass(root);
   window.dispatchEvent(new CustomEvent("raynote:glass-clarity", { detail: clarity }));
 }
 

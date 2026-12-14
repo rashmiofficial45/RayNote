@@ -327,6 +327,24 @@ describe("Phase 4: Typing Path Optimizations & Format Menu State", () => {
       vi.useRealTimers();
     });
 
+    it("clears the live title when the last letter is removed before and after saving", async () => {
+      const update = vi.fn();
+      let live!: TipTapEditor;
+      await act(async () => root.render(
+        <Editor noteId="title-test" initialContent="<h1></h1>" noteTitle="Untitled"
+          onUpdate={update} onEditorReady={ed => { if (ed) live = ed; }} />
+      ));
+      for (const saveFirst of [false, true]) {
+        await act(async () => { live.commands.insertContentAt(1, "h"); });
+        expect(titleStore.getSnapshot()).toBe("h");
+        if (saveFirst) await act(async () => { await flushEditorNow(); });
+        await act(async () => { live.commands.deleteRange({ from: 1, to: 2 }); });
+        expect(titleStore.getSnapshot()).toBe("Untitled");
+        await act(async () => { await flushEditorNow(); });
+      }
+      expect(update).toHaveBeenLastCalledWith("title-test", expect.any(String), "Untitled");
+    });
+
     it("switching notes mid-debounce saves the OLD note under the OLD id", async () => {
       vi.useFakeTimers();
       let editorInstance: any = null;

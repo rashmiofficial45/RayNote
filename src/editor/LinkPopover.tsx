@@ -1,3 +1,4 @@
+import { getCommandHotkey, useCommandsConfig } from "../lib/commandsConfig";
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Editor } from "@tiptap/core";
@@ -57,6 +58,7 @@ export function LinkPopover({
   const urlInputRef = useRef<HTMLInputElement>(null);
   const copyRequestRef = useRef<Promise<boolean> | null>(null);
 
+  const linkShortcut = getCommandHotkey(useCommandsConfig(), "link", "⌘L");
   const [displayText, setDisplayText] = useState("");
   const [url, setUrl] = useState("");
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | null>(null);
@@ -370,7 +372,7 @@ export function LinkPopover({
               <button
                 type="button"
                 className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--btn-liquid-bg-hover)] transition-colors"
-                title="Edit link (⌘L)"
+                title={linkShortcut.enabled ? `Edit link (${linkShortcut.hotkey})` : "Edit link"}
                 onClick={onSwitchToEdit}
               >
                 <Pencil size={14} />

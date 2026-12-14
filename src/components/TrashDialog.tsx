@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, FileText, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
 import { normalizeQuery } from "../lib/searchRanking";
@@ -60,6 +60,10 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
     ? (titles ?? []).filter(({ words }) => terms.length > 0 && terms.every((term) => words.some((word) => word.startsWith(term)))).map(({ note }) => note)
     : notes ?? [];
   const selectedIndex = Math.max(0, results.findIndex((note) => note.id === selectedId));
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list) revealMenuItem(list, list.querySelector(".is-selected"));
+  }, [selectedIndex, results, confirmation]);
 
   useEffect(() => {
     let canceled = false;
@@ -167,7 +171,6 @@ export function TrashDialog({ onClose, onRestored, onShowToast, toast }: TrashDi
           const next = nextMenuIndex(selectedIndex, results.length, event.key === "ArrowDown" ? 1 : -1, event.repeat);
           setSelectedId(results[next].id);
           searchRef.current?.focus();
-          if (listRef.current) revealMenuItem(listRef.current, listRef.current.querySelectorAll("li")[next]);
         } else if (event.key === "Enter" && event.target === searchRef.current) {
           event.preventDefault();
           listRef.current?.querySelectorAll("li")[selectedIndex]?.querySelector("button")?.focus();

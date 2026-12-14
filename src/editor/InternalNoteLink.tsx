@@ -77,18 +77,13 @@ export const InternalNoteList = forwardRef<InternalNoteListRef, InternalNoteList
     }, [itemIds]);
 
     useLayoutEffect(() => {
-      if (selectionFromPointer.current) {
-        selectionFromPointer.current = false;
-        return;
-      }
-      if (containerRef.current) {
-        if (selectedIndex === 0) {
-          containerRef.current.scrollTop = 0;
-          return;
-        }
-        const itemEl = containerRef.current.children[selectedIndex] as HTMLElement | undefined;
-        revealMenuItem(containerRef.current, itemEl);
-      }
+      const pointer = selectionFromPointer.current;
+      selectionFromPointer.current = false;
+      const list = containerRef.current;
+      if (!list) return;
+      const row = list.children[selectedIndex] as HTMLElement | undefined;
+      revealMenuItem(list, row, 0,
+        pointer ? "hover" : selectedIndex === 0 ? "first" : undefined);
     }, [selectedIndex, itemIds]);
 
     const selectItem = useCallback(
@@ -106,14 +101,14 @@ export const InternalNoteList = forwardRef<InternalNoteListRef, InternalNoteList
         if (event.key === "ArrowDown") {
           event.preventDefault();
           event.stopPropagation();
-          setSelectedIndex((prev) => nextMenuIndex(prev, items.length, 1, false));
+          setSelectedIndex((prev) => nextMenuIndex(prev, items.length, 1, event.repeat));
           return true;
         }
 
         if (event.key === "ArrowUp") {
           event.preventDefault();
           event.stopPropagation();
-          setSelectedIndex((prev) => nextMenuIndex(prev, items.length, -1, false));
+          setSelectedIndex((prev) => nextMenuIndex(prev, items.length, -1, event.repeat));
           return true;
         }
 

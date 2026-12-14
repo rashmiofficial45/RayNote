@@ -429,6 +429,8 @@ export function formatKeystrokeFromEvent(e: KeyboardEvent): { isModifierOnly: bo
   }
 
   const mods = getKeystrokeModifierString(e);
+  const physical = e.code?.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1];
+  if (hyperNow && physical) return { isModifierOnly: false, result: "✦" + physical };
   let keySymbol = "";
   switch (e.key) {
     case "ArrowUp":
@@ -474,7 +476,9 @@ export function formatKeystrokeFromEvent(e: KeyboardEvent): { isModifierOnly: bo
 
 /** Convert a recorded UI hotkey into the native shortcut parser format. */
 export function nativeShortcut(hotkey: string): string {
+  // The OS shortcut registrar receives the physical four-modifier chord.
   const parsed = parseHotkey(hotkey);
+  if (parsed?.hyper) parsed.ctrl = parsed.alt = parsed.shift = parsed.meta = true;
   if (!parsed?.key || !(parsed.meta || parsed.ctrl || parsed.alt)) throw new Error("Global shortcuts need a modifier and a key");
   const keys: Record<string, string> = { " ": "Space", arrowup: "Up", arrowdown: "Down", arrowleft: "Left", arrowright: "Right", backspace: "Backspace", enter: "Enter", escape: "Escape" };
   return [parsed.ctrl && "Control", parsed.alt && "Alt", parsed.shift && "Shift", parsed.meta && "CommandOrControl", keys[parsed.key] || parsed.key.toUpperCase()].filter(Boolean).join("+");

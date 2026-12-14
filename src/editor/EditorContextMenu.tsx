@@ -1,4 +1,4 @@
-import { nextMenuIndex } from "../lib/menuNavigation";
+import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Editor } from "@tiptap/react";
@@ -55,6 +55,12 @@ export function EditorContextMenu({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+  const pointerHighlight = useRef(false);
+  useLayoutEffect(() => {
+    const list = menuRef.current;
+    if (list) revealMenuItem(list, list.querySelector(".is-highlighted"), 0, pointerHighlight.current ? "hover" : undefined);
+    pointerHighlight.current = false;
+  }, [highlightedIndex]);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
   const ignorePointerRef = useRef<boolean>(false);
@@ -144,7 +150,7 @@ export function EditorContextMenu({
         {
           id: "editLink",
           label: "Edit Link",
-          shortcut: "⌘L",
+          shortcut: getShortcut("link", "⌘L"),
           icon: <Link2 size={13} />,
           action: "link",
           disabled: !isEditable,
@@ -315,7 +321,7 @@ export function EditorContextMenu({
         {
           id: "link",
           label: menuState.hasLinkInSelection ? "Edit Link" : "Add Link",
-          shortcut: "⌘L",
+          shortcut: getShortcut("link", "⌘L"),
           icon: <Link2 size={13} />,
           action: "link",
           disabled: !isEditable,
@@ -620,7 +626,10 @@ export function EditorContextMenu({
 
           lastMousePosRef.current = { x: e.clientX, y: e.clientY };
           const selIdx = selectableItems.findIndex((s) => s.id === item.id);
-          if (selIdx !== -1) setHighlightedIndex(selIdx);
+          if (selIdx !== -1 && selIdx !== highlightedIndex) {
+            pointerHighlight.current = true;
+            setHighlightedIndex(selIdx);
+          }
         };
 
         const commonProps = {

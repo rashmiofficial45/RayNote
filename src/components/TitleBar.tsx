@@ -1,3 +1,4 @@
+import { updateGlass } from "./updateGlass";
 import { Command, Trash2, Copy, AlertTriangle, PencilOff } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -46,7 +47,7 @@ export function TitleBar({
   const storeTitle = useNoteTitle();
   const saveStatus = useSaveStatus();
   const rawTitle = storeTitle ?? title;
-  const displayTitle = rawTitle.trim() ? rawTitle : "Untitled";
+  const displayTitle = rawTitle.trim() || "Untitled";
 
   // Auto-reflect shortcut updates across the entire app
   useEffect(() => {
@@ -267,7 +268,9 @@ export function TitleBar({
                 <PencilOff size={14} strokeWidth={2.75} className="size-3 text-red-500 min-[480px]:size-3.5" aria-hidden="true" />
               </span>
             )}
-            <span className="title-text-content">{displayTitle}</span>
+            <span className="title-text-content" title={displayTitle} data-untitled={!rawTitle.trim() || undefined}>
+              {displayTitle}
+            </span>
           </div>
         )}
         {updateIndicator && <UpdateIndicator {...updateIndicator} />}
@@ -288,7 +291,7 @@ export function TitleBar({
       </div>
 
       {/* Right: Copy Markdown + Delete + Command Palette (Direct Action) */}
-      <div className="title-bar-right" role="group" aria-label="Note actions">
+      <div {...updateGlass} className="title-bar-right" role="group" aria-label="Note actions">
         {hasActiveNote && (
           <>
             <button

@@ -576,7 +576,9 @@ pub fn set_native_window_frame(
                 };
                 let current: NSRect = msg_send![ns_win, frame];
                 if current != frame {
-                    let _: () = msg_send![ns_win, setFrame: frame, display: true];
+                    // Custom edge drags bypass AppKit's live-resize loop.
+                    // Each pointer sample is already an interpolated frame.
+                    let _: () = msg_send![ns_win, setFrame: frame, display: true, animate: false];
                 }
 
                 if save && window.label() == "main" {
@@ -807,7 +809,7 @@ pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> R
                 }
             }
         }).map_err(|err| err.to_string())?;
-        crate::install_window_glass(&settings_window, 22.0, 0.70);
+        crate::install_window_glass(&settings_window, crate::WindowGlass::Settings);
         crate::stage_window_for_render(&settings_window);
     }
 

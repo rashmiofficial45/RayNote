@@ -1,3 +1,4 @@
+import { updateGlass } from "./updateGlass";
 import { listenToSettingsSync } from "../lib/settingsSync";
 import { getStoredCommandsConfig, useCommandsConfig, getCommandHotkey } from "../lib/commandsConfig";
 import { Editor, useEditorState } from "@tiptap/react";
@@ -236,7 +237,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
     >
       {isMenuOpen && (
         <div id="editor-format-menu" className="bottom-toolbar-expanded-menu" role="group" aria-label="Editor formatting">
-          <div className="format-dock-strip">
+          <div {...updateGlass} className="format-dock-strip">
             {groupButton("headings", "Headings", <Heading size={16} />, formatState?.isHeading1 || formatState?.isHeading2)}
             {groupButton("text", "Text styles", <Italic size={16} />, formatState?.isBold || formatState?.isItalic || formatState?.isUnderline || formatState?.isStrike)}
             {groupButton("highlight", "Highlight options", <HighlightIcon size={16} />, formatState?.isHighlight)}
@@ -274,7 +275,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
           </div>
 
           {group && (
-            <div id="editor-format-options" className="format-dock-options" role="group" aria-label="Format options">
+            <div id="editor-format-options" {...updateGlass} className="format-dock-options" role="group" aria-label="Format options">
               {group === "headings" && (
                 <div className="expanded-toolbar-row" role="group" aria-label="Heading levels">
                   <button
@@ -431,6 +432,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
                       <button
                         type="button"
                         onClick={() => handleThemeModeChange("dark")}
+                        aria-pressed={currentThemeMode === "dark"}
                         className={`theme-mode-btn ${currentThemeMode === "dark" ? "is-selected" : ""}`}
                         title="Dark Mode"
                         aria-label="Dark Mode"
@@ -440,6 +442,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
                       <button
                         type="button"
                         onClick={() => handleThemeModeChange("light")}
+                        aria-pressed={currentThemeMode === "light"}
                         className={`theme-mode-btn ${currentThemeMode === "light" ? "is-selected" : ""}`}
                         title="Light Mode"
                         aria-label="Light Mode"
@@ -449,6 +452,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
                       <button
                         type="button"
                         onClick={() => handleThemeModeChange("system")}
+                        aria-pressed={currentThemeMode === "system"}
                         className={`theme-mode-btn ${currentThemeMode === "system" ? "is-selected" : ""}`}
                         title="System (Auto macOS)"
                         aria-label="System Mode"
@@ -457,12 +461,11 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
                       </button>
                     </div>
 
-                    <div className="toolbar-separator" />
-
                     <div className="toolbar-accent-group" title="Themes: 6 Liquid Glass Palettes">
                       {ACCENT_OPTIONS.map((opt) => (
                         <button
                           key={opt.id}
+                          aria-pressed={currentAccent === opt.id}
                           onClick={() => handleAccentChange(opt.id)}
                           className={`accent-color-btn ${currentAccent === opt.id ? "is-selected" : ""}`}
                           title={`Accent Shade: ${opt.name}`}
@@ -476,11 +479,11 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
                       ))}
                     </div>
 
-                    <div className="toolbar-separator" />
-
                     <button
+                      aria-expanded={isFontPickerOpen}
                       onClick={() => setIsFontPickerOpen((prev) => !prev)}
                       className="toolbar-font-btn"
+                      aria-label="Change editor font"
                       title="Change Editor Font"
                     >
                       <Type size={12} />
@@ -496,6 +499,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
                         <button
                           key={font.id}
                           onClick={() => handleFontChange(font.id)}
+                          aria-pressed={currentFont === font.id}
                           className={`toolbar-font-item ${currentFont === font.id ? "is-active" : ""}`}
                           style={{ fontFamily: font.family }}
                           title={font.name}
@@ -519,7 +523,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
           ref={formatButtonRef}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setIsMenuOpen((prev) => !prev)}
-          className={`format-corner-btn ${hasActiveFormatting ? "has-formatting" : ""} ${isMenuOpen ? "is-active" : ""}`}
+          {...updateGlass} className={`format-corner-btn ${hasActiveFormatting ? "has-formatting" : ""} ${isMenuOpen ? "is-active" : ""}`}
           title={isMenuOpen ? "Close formatting (Esc)" : "Format (Aa)"}
           aria-label="Format"
           aria-expanded={isMenuOpen}

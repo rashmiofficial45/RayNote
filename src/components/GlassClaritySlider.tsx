@@ -27,19 +27,24 @@ export function GlassClaritySlider({ label = "Liquid Glass", description }: {
         <span className="glass-clarity-value" aria-hidden="true">{clarity}%</span>
       </div>
       {description && <p id={descriptionId} className="settings-row-desc">{description}</p>}
-      <input
-        id={inputId}
-        type="range"
-        className="glass-clarity-slider"
-        min={0}
-        max={100}
-        value={clarity}
-        aria-describedby={description ? descriptionId : undefined}
-        aria-valuetext={clarity === 0 ? "Solid" : clarity === 100 ? "Super clear" : `${clarity}% clarity`}
-        onChange={(event) => setStoredGlassClarity(event.currentTarget.valueAsNumber)}
-      />
+      <div className="clarity-range">
+        <input
+          id={inputId}
+          type="range"
+          className="glass-clarity-slider"
+          min={0}
+          max={100}
+          value={clarity}
+          aria-describedby={description ? descriptionId : undefined}
+          aria-valuetext={clarity === 0 ? "Solid" : clarity === 100 ? "Soft glass" : `${clarity}% clarity`}
+          onChange={(event) => setStoredGlassClarity(event.currentTarget.valueAsNumber)}
+        />
+        <span className="clarity-lens-path" aria-hidden="true">
+          <span className="clarity-lens" style={{ left: `${clarity}%` }} />
+        </span>
+      </div>
       <div className="glass-clarity-scale" aria-hidden="true">
-        <span>Solid</span><span>Super clear</span>
+        <span>Solid</span><span>Soft glass</span>
       </div>
     </div>
   );

@@ -199,5 +199,15 @@ describe("CommandPalette Notes Search Integration", () => {
     act(() => rows[0].dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
     expect(container.querySelector(".is-selected")).toBe(rows[0]);
     expect(list.scrollTop).toBe(20);
+
+    // The bottom of the hovered row is 10px outside the list viewport.
+    Object.defineProperty(list, "clientHeight", { value: 200 });
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 50, 380, 200));
+    vi.spyOn(rows[1], "getBoundingClientRect").mockReturnValue(new DOMRect(10, 222, 360, 38));
+    act(() => rows[1].dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 240, bubbles: true })));
+    expect(list.scrollTop).toBe(36);
+    vi.spyOn(rows[0], "getBoundingClientRect").mockReturnValue(new DOMRect(10, 40, 360, 38));
+    act(() => rows[0].dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 60, bubbles: true })));
+    expect(list.scrollTop).toBe(20);
   });
 });

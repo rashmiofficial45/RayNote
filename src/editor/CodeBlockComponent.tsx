@@ -180,17 +180,13 @@ export function CodeBlockComponent({
   }, [isOpen, filteredLanguages, selectedIndex, handleSelectLanguage]);
 
   useLayoutEffect(() => {
-    if (selectionFromPointer.current) {
-      selectionFromPointer.current = false;
-      return;
-    }
+    const pointer = selectionFromPointer.current;
+    selectionFromPointer.current = false;
     const list = menuRef.current;
     if (!isOpen || !list) return;
-    if (selectedIndex === 0) {
-      list.scrollTop = 0;
-      return;
-    }
-    revealMenuItem(list, list.querySelectorAll<HTMLElement>(".code-lang-item")[selectedIndex]);
+    const row = list.querySelectorAll<HTMLElement>(".code-lang-item")[selectedIndex];
+    revealMenuItem(list, row, 0,
+      pointer ? "hover" : selectedIndex === 0 ? "first" : undefined);
   }, [selectedIndex, isOpen, filteredLanguages]);
 
   return (
