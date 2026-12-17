@@ -1,4 +1,4 @@
-"""Prepare and publish the verified Apple Silicon installer and signed updater feed."""
+"""Prepare and publish the verified universal macOS installer and signed updater feed."""
 
 import argparse
 import base64
@@ -15,6 +15,7 @@ from pathlib import Path
 
 TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 UPDATE_ARCHIVE = "rayNote.app.tar.gz"
+PLATFORMS = ("darwin-aarch64", "darwin-x86_64")
 APP_PUBLIC_KEY = "RAYNOTE_UPDATER_PUBLIC_KEY"
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -105,10 +106,10 @@ def prepare(repo, tag, archive, output, scratch):
         "version": version,
         "notes": release_notes(tag),
         "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "platforms": {"darwin-aarch64": {
+        "platforms": {platform: {
             "signature": signature,
             "url": f"https://github.com/{repo}/releases/download/{tag}/{UPDATE_ARCHIVE}",
-        }},
+        } for platform in PLATFORMS},
     })
 
 
@@ -123,7 +124,8 @@ def github_json(repo, path):
 def publish(repo, tag, output):
     version = parse_tag(tag)
     expected_names = {
-        f"rayNote_{tag[1:]}_aarch64.dmg", UPDATE_ARCHIVE, UPDATE_ARCHIVE + ".sig", "latest.json",
+        f"rayNote_{tag[1:]}_aarch64.dmg", f"rayNote_{tag[1:]}_x64.dmg",
+        UPDATE_ARCHIVE, UPDATE_ARCHIVE + ".sig", "latest.json",
     }
     actual_names = {path.name for path in output.iterdir() if path.is_file()}
     if actual_names != expected_names | {"SHA256SUMS"}:
@@ -143,7 +145,7 @@ def publish(repo, tag, output):
         "url": f"https://github.com/{repo}/releases/download/{tag}/{UPDATE_ARCHIVE}",
     }
     if (manifest.get("version") != tag[1:]
-            or manifest.get("platforms") != {"darwin-aarch64": expected_platform}
+            or manifest.get("platforms") != dict.fromkeys(PLATFORMS, expected_platform)
             or not isinstance(manifest.get("notes"), str) or not manifest["notes"].strip()):
         raise SystemExit("The update manifest does not match the signed release assets.")
     if github_json(repo, "")["visibility"] != "public":

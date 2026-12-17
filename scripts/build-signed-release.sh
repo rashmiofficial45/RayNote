@@ -32,7 +32,7 @@ case "$RAYNOTE_RELEASE_MODE" in
   *) printf 'RAYNOTE_RELEASE_MODE must be adhoc or notarized.\n' >&2; exit 1 ;;
 esac
 
-target=aarch64-apple-darwin
+target=universal-apple-darwin
 version=${GITHUB_REF_NAME#v}
 out="$RUNNER_TEMP/raynote-release"
 scratch="$(mktemp -d "$RUNNER_TEMP/raynote-signing.XXXXXX")"
@@ -82,9 +82,11 @@ mkdir "$out" "$scratch/extracted"
 python3 scripts/release-assets.py prepare "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$archive" "$out" "$scratch"
 
 test -s "$archive" && test -s "$signature"
-test "$(lipo -archs "$app/Contents/MacOS/raynote")" = arm64
+lipo "$app/Contents/MacOS/raynote" -verify_arch arm64 x86_64
 test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = "$MACOSX_DEPLOYMENT_TARGET"
-test "$(xcrun vtool -show-build "$app/Contents/MacOS/raynote" | awk '$1 == "minos" {print $2}')" = "$MACOSX_DEPLOYMENT_TARGET"
+for arch in arm64 x86_64; do
+  test "$(xcrun vtool -arch "$arch" -show-build "$app/Contents/MacOS/raynote" | awk '$1 == "minos" {print $2}')" = "$MACOSX_DEPLOYMENT_TARGET"
+done
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
 codesign --verify --deep --strict "$app"
 codesign -dv --verbose=4 "$app" 2>"$scratch/codesign.txt"
@@ -120,7 +122,9 @@ if [[ "$RAYNOTE_RELEASE_MODE" == notarized ]]; then
   spctl --assess --type open --context context:primary-signature -vv "$dmg"
 fi
 
+# Keep both existing download names for clients that choose by processor.
+cp "$dmg" "$out/rayNote_${version}_x64.dmg"
 (
   cd "$out"
-  shasum -a 256 "rayNote_${version}_aarch64.dmg" rayNote.app.tar.gz rayNote.app.tar.gz.sig latest.json > SHA256SUMS
+  shasum -a 256 "rayNote_${version}_aarch64.dmg" "rayNote_${version}_x64.dmg" rayNote.app.tar.gz rayNote.app.tar.gz.sig latest.json > SHA256SUMS
 )
