@@ -4,6 +4,8 @@ pub mod commands;
 mod window_geometry;
 mod web_browsers;
 mod link_picker;
+#[cfg(target_os = "macos")]
+mod panel_hover;
 mod clipboard_menu;
 #[cfg(target_os = "macos")]
 mod updates;
@@ -201,15 +203,12 @@ tauri_panel! {
 
 #[cfg(target_os = "macos")]
 thread_local! {
-    static POINTER_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LAST_GRAB: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// Main thread, every 100ms. Panel visible + mouse is over the panel + not key => take keyboard focus.
-/// This ensures clicking on the RayNote panel gives it keyboard focus, while clicking on
-/// other apps (even fullscreen ones) correctly lets those apps keep focus.
+/// Preserve panel focus guards when AppKit reports a genuine pointer entry.
 #[cfg(target_os = "macos")]
-fn hover_focus_tick(app: &tauri::AppHandle) {
+fn focus_on_panel_entry(app: &tauri::AppHandle) {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use std::time::{Duration, Instant};
@@ -229,7 +228,6 @@ fn hover_focus_tick(app: &tauri::AppHandle) {
         // NOTE: set_always_on_top ends with setFloatingPanel:, which resets the level to 3
         // (NSFloatingWindowLevel), so checking for 1000 here would never pass. Off = level 0.
         if !visible || level < 3 {
-            POINTER_INSIDE.with(|inside| inside.set(false));
             return;
         }
 
@@ -245,8 +243,7 @@ fn hover_focus_tick(app: &tauri::AppHandle) {
             && mouse_loc.y >= frame.origin.y
             && mouse_loc.y <= frame.origin.y + frame.size.height;
 
-        let entered = POINTER_INSIDE.with(|inside| !inside.replace(mouse_inside) && mouse_inside);
-        if !entered || is_key { return; }
+        if !mouse_inside || is_key { return; }
         let buttons: usize = msg_send![objc2::class!(NSEvent), pressedMouseButtons];
         if buttons != 0 { return; }
         let window_number: isize = msg_send![ns_win, windowNumber];
@@ -284,15 +281,6 @@ fn hover_focus_tick(app: &tauri::AppHandle) {
     }
 
     let _ = win.emit("app-focused", ());
-}
-
-#[cfg(target_os = "macos")]
-fn start_hover_focus_watcher(app: tauri::AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let a = app.clone();
-        let _ = app.run_on_main_thread(move || hover_focus_tick(&a));
-    });
 }
 
 #[cfg(target_os = "macos")]
@@ -793,7 +781,7 @@ pub fn run() {
                     stage_window_for_render(&window);
                     watch_panel_leave(window);
                 }
-                start_hover_focus_watcher(app.handle().clone());
+                panel_hover::install(app.handle().clone());
             }
 
             // Initialize Menu Bar status item if preference is enabled (default true)
