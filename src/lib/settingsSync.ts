@@ -30,6 +30,17 @@ export type SettingsSyncPayload =
 const TAURI_EVENT_NAME = "notefast://settings-sync";
 const BROADCAST_CHANNEL_NAME = "notefast_settings_channel";
 
+// Both inter-window transports can deliver the same change. Keep only a
+// bounded set of recent identifiers, never the payloads or command arrays.
+type SyncMessage = SettingsSyncPayload & { syncId?: string };
+const sender = Math.random().toString(36).slice(2);
+let sequence = 0;
+const recentIds = new Set<string>();
+function remember(id: string) {
+  recentIds.add(id);
+  if (recentIds.size > 128) recentIds.delete(recentIds.values().next().value!);
+}
+
 // Safe BroadcastChannel singleton
 let broadcastChannel: BroadcastChannel | null = null;
 if (typeof window !== "undefined" && "BroadcastChannel" in window) {
@@ -48,6 +59,8 @@ if (typeof window !== "undefined" && "BroadcastChannel" in window) {
  */
 export function broadcastSync(payload: SettingsSyncPayload): void {
   if (typeof window === "undefined") return;
+  const message = { ...payload, syncId: sender + "-" + ++sequence };
+  remember(message.syncId);
 
   // 1. Dispatch local DOM custom event for in-window components
   try {
@@ -59,13 +72,13 @@ export function broadcastSync(payload: SettingsSyncPayload): void {
   // 2. BroadcastChannel for same-origin webviews
   if (broadcastChannel) {
     try {
-      broadcastChannel.postMessage(payload);
+      broadcastChannel.postMessage(message);
     } catch {}
   }
 
   // 3. Tauri multi-window application bus
   try {
-    emit(TAURI_EVENT_NAME, payload).catch(() => {});
+    emit(TAURI_EVENT_NAME, message).catch(() => {});
   } catch {}
 }
 
@@ -86,39 +99,25 @@ export interface SettingsSyncCallbacks {
   onFlushRequested?: () => void;
 }
 
-/**
- * Subscribes to setting sync events across all communication channels.
- * Automatically applies global theme, accent, and typography updates,
- * and calls optional component callbacks.
- */
+const subscribers = new Set<(payload: SettingsSyncPayload) => void>();
+let disconnect: (() => void) | undefined;
+
+/** Each webview owns one set of transport listeners and one appearance effect. */
 export function listenToSettingsSync(callbacks?: SettingsSyncCallbacks): () => void {
   if (typeof window === "undefined") return () => {};
-
-  let unlistenTauri: UnlistenFn | null = null;
-  let isCleanedUp = false;
-
-  const handlePayload = (payload: SettingsSyncPayload) => {
-    if (!payload || !payload.type) return;
-
+  const notify = (payload: SettingsSyncPayload) => {
     switch (payload.type) {
       case "theme_mode":
-        applyThemeMode(payload.value);
         callbacks?.onThemeModeChange?.(payload.value);
         break;
       case "accent":
-        applyAccent(payload.value);
         callbacks?.onAccentChange?.(payload.value);
         break;
       case "font":
-        applyFont(payload.value);
         callbacks?.onFontChange?.(payload.value);
         break;
       case "text_opacity":
-        applyTextOpacity(payload.value);
         callbacks?.onTextOpacityChange?.(payload.value);
-        break;
-      case "glass_clarity":
-        applyGlassClarity(payload.value, payload.changedAt);
         break;
       case "zoom":
         if (isValidZoom(payload.value)) callbacks?.onZoomChange?.(payload.value, payload.mode);
@@ -153,8 +152,43 @@ export function listenToSettingsSync(callbacks?: SettingsSyncCallbacks): () => v
     }
   };
 
+  subscribers.add(notify);
+  disconnect ??= connect();
+  return () => {
+    subscribers.delete(notify);
+    if (subscribers.size === 0) {
+      disconnect?.();
+      disconnect = undefined;
+    }
+  };
+}
+
+function handlePayload(payload: SyncMessage) {
+  if (!payload?.type) return;
+  if (payload.syncId) {
+    if (recentIds.has(payload.syncId)) return;
+    remember(payload.syncId);
+  }
+
+  switch (payload.type) {
+    case "theme_mode": applyThemeMode(payload.value); break;
+    case "accent": applyAccent(payload.value); break;
+    case "font": applyFont(payload.value); break;
+    case "text_opacity": applyTextOpacity(payload.value); break;
+    case "glass_clarity": applyGlassClarity(payload.value, payload.changedAt); break;
+  }
+  for (const notify of [...subscribers]) {
+    try { notify(payload); }
+    catch (error) { console.error("Settings subscriber failed", error); }
+  }
+}
+
+function connect() {
+  let unlistenTauri: UnlistenFn | null = null;
+  let isCleanedUp = false;
+
   // 1. Listen via Tauri Event bus
-  listen<SettingsSyncPayload>(TAURI_EVENT_NAME, (event) => {
+  listen<SyncMessage>(TAURI_EVENT_NAME, (event) => {
     if (isCleanedUp) return;
     handlePayload(event.payload);
   })

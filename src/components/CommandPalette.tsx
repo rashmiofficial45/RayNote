@@ -53,7 +53,7 @@ import {
   setStoredThemeMode,
   getStoredThemeMode,
 } from "../lib/theme";
-import { broadcastSync, listenToSettingsSync } from "../lib/settingsSync";
+import { listenToSettingsSync } from "../lib/settingsSync";
 import { getStoredAliases } from "../lib/aliases";
 import {
   getStoredCommandsConfig,
@@ -212,7 +212,6 @@ export function CommandPalette({
   const handleApplyTheme = (mode: ThemeMode) => {
     setStoredThemeMode(mode);
     setCurrentTheme(mode);
-    broadcastSync({ type: "theme_mode", value: mode });
     onShowToast?.(`Appearance set to ${mode.charAt(0).toUpperCase() + mode.slice(1)} Mode`, <Sun size={14} />);
     onClose();
   };
@@ -220,7 +219,6 @@ export function CommandPalette({
   const handleApplyAccent = (acc: AccentColor) => {
     setStoredAccent(acc);
     setCurrentAccent(acc);
-    broadcastSync({ type: "accent", value: acc });
     const name = ACCENT_OPTIONS.find((a) => a.id === acc)?.name || acc;
     onShowToast?.(`Accent theme set to ${name}`, <Palette size={14} />);
     onClose();
@@ -229,7 +227,6 @@ export function CommandPalette({
   const handleApplyFont = (fontId: string) => {
     setStoredFont(fontId);
     setCurrentFont(fontId);
-    broadcastSync({ type: "font", value: fontId });
     const name = FONT_OPTIONS.find((f) => f.id === fontId)?.name || fontId;
     onShowToast?.(`Font set to ${name}`, <Type size={14} />);
     onClose();

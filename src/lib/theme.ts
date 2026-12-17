@@ -94,17 +94,31 @@ export function applyThemeMode(mode: ThemeMode): void {
   syncNoteGlass(root);
 }
 
+const glassRequests = new WeakMap<Element, { dark: boolean; clarity: number }>();
+
 function syncNoteGlass(root: HTMLElement): void {
-  if ("__TAURI_INTERNALS__" in window && document.querySelector(".app-shell")) {
-    void invoke<boolean>("set_note_glass_appearance", {
-      dark: root.dataset.theme === "dark",
-      clarity: Number(root.dataset.glassClarity ?? getStoredGlassClarity()),
-    }).then((native) => {
-      if (native) root.dataset.noteGlass = "native";
-    }).catch(() => {
-      delete root.dataset.noteGlass;
-    });
-  }
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  const shell = document.querySelector(".app-shell");
+  if (!shell) return;
+  const dark = root.dataset.theme === "dark";
+  const clarity = Number(root.dataset.glassClarity ?? getStoredGlassClarity());
+  const previous = glassRequests.get(shell);
+  if (previous && previous.dark === dark && previous.clarity === clarity) return;
+
+  // Suppress both pending and confirmed duplicates. An older reply cannot
+  // change the fallback appearance after a newer request was issued.
+  const request = { dark, clarity };
+  glassRequests.set(shell, request);
+  void invoke<boolean>("set_note_glass_appearance", request).then(native => {
+    if (glassRequests.get(shell) !== request || !shell.isConnected) return;
+    // false is also a successful update on the NSVisualEffectView fallback.
+    if (native) root.dataset.noteGlass = "native";
+    else delete root.dataset.noteGlass;
+  }).catch(() => {
+    if (glassRequests.get(shell) !== request) return;
+    glassRequests.delete(shell);
+    if (shell.isConnected) delete root.dataset.noteGlass;
+  });
 }
 
 /**
