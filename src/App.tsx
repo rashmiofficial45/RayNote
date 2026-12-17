@@ -2028,7 +2028,7 @@ function App() {
       }
 
       // Duplicate Note
-      const editor = (window as any).__RAYNOTE_EDITOR__;
+      const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;
       const hasBlockSelection = Boolean(
         editor?.state && blockSelectionPluginKey.getState(editor.state)?.selectedPositions?.length
       );
@@ -2188,7 +2188,16 @@ function App() {
           return;
         }
         if (visiblePanel === "notes") {
+          e.preventDefault();
+          e.stopPropagation();
           closeSmartSearch();
+          // Return the current selection synchronously, before the search input
+          // unmounts. A deferred focus could steal the next keystroke from another panel.
+          if (document.hasFocus() && document.activeElement?.closest(".smart-search-modal") &&
+              activeNoteId && getEditorNoteId() === activeNoteId &&
+              editor && !editor.isDestroyed && editor.isEditable) {
+            editor.view.focus();
+          }
           return;
         }
         if (visiblePanel === "palette") {

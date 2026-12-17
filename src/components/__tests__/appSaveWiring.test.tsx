@@ -53,6 +53,63 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["caret", "pending search", "background", "read-only", "other control"])(
+    "returns Escape from Smart Search to the current editable note only (%s)",
+    async scenario => {
+      const note = {
+        id: "alpha", title: "alpha", preview: "", is_pinned: false, created_at: "2026-01-01", updated_at: "2026-01-01",
+        content: JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "alpha" }] }] }),
+      };
+      vi.mocked(invoke).mockClear().mockImplementation(async command => {
+        if (command === "get_all_notes") return [note];
+        if (command === "get_note") return note;
+        if (command === "search_documents") {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          return [{ ...note, id: "bravo", title: "Bravo" }];
+        }
+      });
+      const press = (key: string, metaKey = false) => act(() => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true }));
+      });
+      await act(async () => root.render(<App />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      const editor: TiptapEditor = Reflect.get(window, "__RAYNOTE_EDITOR__");
+      const selection = { from: 3, to: scenario === "pending search" ? 5 : 3 };
+      act(() => {
+        editor.commands.setTextSelection(selection);
+        editor.view.focus();
+      });
+      press("p", true);
+      // The window activation fallback stops handling typing after 1.5 seconds.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+      const input = container.querySelector<HTMLInputElement>(".smart-search-input")!;
+      expect(document.activeElement).toBe(input);
+      if (scenario === "pending search") {
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Bravo");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+        expect(invoke).toHaveBeenCalledWith("search_documents", { query: "Bravo", limit: 30 });
+        press("Enter");
+      }
+      if (scenario === "background") vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      if (scenario === "read-only") act(() => { editor.setEditable(false); });
+      const other = container.querySelector<HTMLButtonElement>("button")!;
+      if (scenario === "other control") other.focus();
+      const restore = scenario === "caret" || scenario === "pending search";
+      press("Escape");
+      expect(container.querySelector(".smart-search-overlay")).toBeNull();
+      expect(editor.view.hasFocus()).toBe(restore);
+      if (restore) expect(editor.state.selection).toMatchObject(selection);
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(editor.view.hasFocus()).toBe(restore);
+      if (scenario === "other control") expect(document.activeElement).toBe(other);
+      expect(editor.getText()).toBe("alpha");
+      expect(invoke).not.toHaveBeenCalledWith("get_note", expect.objectContaining({ id: "bravo" }));
+    }
+  );
+
   it.each(["editor", "margin", "switch before read", "switch during decode", "round trip", "locked"])(
     "inserts a dropped PNG once, only in its original editable session (%s)",
     async scenario => {
