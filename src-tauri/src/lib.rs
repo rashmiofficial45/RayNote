@@ -3,6 +3,7 @@ pub mod search;
 pub mod commands;
 mod window_geometry;
 mod web_browsers;
+mod link_picker;
 mod clipboard_menu;
 #[cfg(target_os = "macos")]
 mod updates;
@@ -602,6 +603,7 @@ pub fn show_and_focus_main_panel<R: tauri::Runtime>(manager: &impl Manager<R>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
+        .manage(link_picker::LinkPickerCache::default())
         .manage(MainWindowReady::default())
         .manage(SettingsWindowReady::default())
         .plugin(tauri_plugin_opener::init())
@@ -819,6 +821,7 @@ pub fn run() {
             updates::check_for_app_update,
             #[cfg(target_os = "macos")]
             updates::install_app_update,
+            link_picker::get_note_link_page,
             get_all_notes,
             get_app_architecture,
             web_browsers::list_web_browsers,

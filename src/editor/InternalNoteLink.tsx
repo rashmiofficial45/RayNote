@@ -1,148 +1,54 @@
-import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
-import { Extension } from "@tiptap/react";
+import { Extension, ReactRenderer } from "@tiptap/react";
 import { PluginKey } from "@tiptap/pm/state";
 import Suggestion, { SuggestionProps, SuggestionKeyDownProps, SuggestionOptions } from "@tiptap/suggestion";
 
-export const internalNoteLinkPluginKey = new PluginKey("internalNoteLink");
-import { ReactRenderer } from "@tiptap/react";
 import { Editor, Range } from "@tiptap/core";
 import tippy, { Instance as TippyInstance } from "tippy.js";
-import {
-  forwardRef,
-  useLayoutEffect,
-  useImperativeHandle,
-  useState,
-  useCallback,
-  useRef,
-} from "react";
+import { forwardRef, useImperativeHandle, useRef } from "react";
 import { FileText, Pin } from "lucide-react";
-import { STORAGE_KEYS, safeLocalStorageGetItem } from "../lib/storage";
-import { getAllNotes } from "../lib/db";
 import { computeSlashMenuPlacementAndHeight } from "./SlashCommand";
 import { createInternalNoteUrl } from "../lib/linkUtils";
-import { normalizeQuery, scoreDocumentCandidate } from "../lib/searchRanking";
+import { getLinkSuggestions, useLinkWindow, type InternalNoteListProps, type InternalNoteItem } from "./noteLinkPages";
 
-export interface InternalNoteItem {
-  id: string;
-  title: string;
-  preview: string;
-  is_pinned?: boolean;
-}
-
-export interface InternalNoteListProps {
-  items: InternalNoteItem[];
-  command: (item: InternalNoteItem) => void;
-}
+export const internalNoteLinkPluginKey = new PluginKey("internalNoteLink");
+export type { InternalNoteItem, InternalNoteListProps } from "./noteLinkPages";
 
 export interface InternalNoteListRef {
   onKeyDown: (props: { event: KeyboardEvent }) => boolean;
 }
 
-/**
- * Returns available notes for suggestion, checking synchronous localStorage cache first,
- * falling back to recent notes.
- */
-let cachedNotesMemory: InternalNoteItem[] = [];
-
-export function getCachedNotes(): InternalNoteItem[] {
-  if (cachedNotesMemory.length > 0) return cachedNotesMemory;
-  try {
-    const raw = safeLocalStorageGetItem(STORAGE_KEYS.CACHED_NOTES);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        cachedNotesMemory = parsed.map((n: any) => ({
-          id: n.id,
-          title: n.title || "Untitled Note",
-          preview: n.preview || "",
-          is_pinned: Boolean(n.is_pinned),
-        }));
-        return cachedNotesMemory;
-      }
-    }
-  } catch {}
-  return [];
-}
-
 export const InternalNoteList = forwardRef<InternalNoteListRef, InternalNoteListProps>(
   ({ items, command }, ref) => {
-    const [selectedIndex, setSelectedIndex] = useState(0);
-    const containerRef = useRef<HTMLDivElement>(null);
-    const selectionFromPointer = useRef(false);
+    const { list, page, selected, move, onKeyDown, onScroll, pitch } = useLinkWindow({ items, command });
     const mousePosition = useRef<{ x: number; y: number } | null>(null);
-    const itemIds = items.map((item) => item.id).join("\0");
-
-    useLayoutEffect(() => {
-      setSelectedIndex(0);
-    }, [itemIds]);
-
-    useLayoutEffect(() => {
-      const pointer = selectionFromPointer.current;
-      selectionFromPointer.current = false;
-      const list = containerRef.current;
-      if (!list) return;
-      const row = list.children[selectedIndex] as HTMLElement | undefined;
-      revealMenuItem(list, row, 0,
-        pointer ? "hover" : selectedIndex === 0 ? "first" : undefined);
-    }, [selectedIndex, itemIds]);
-
-    const selectItem = useCallback(
-      (index: number) => {
-        const item = items[index];
-        if (item) command(item);
-      },
-      [command, items]
+    useImperativeHandle(ref, () => ({ onKeyDown }));
+    const after = page.total - page.offset - page.items.length;
+    const spacer = (count: number) => count > 0 && (
+      <div aria-hidden="true" style={{ height: count * pitch - 2 }} />
     );
-
-    useImperativeHandle(ref, () => ({
-      onKeyDown: ({ event }) => {
-        if (items.length === 0) return false;
-
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          event.stopPropagation();
-          setSelectedIndex((prev) => nextMenuIndex(prev, items.length, 1, event.repeat));
-          return true;
-        }
-
-        if (event.key === "ArrowUp") {
-          event.preventDefault();
-          event.stopPropagation();
-          setSelectedIndex((prev) => nextMenuIndex(prev, items.length, -1, event.repeat));
-          return true;
-        }
-
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          selectItem(selectedIndex);
-          return true;
-        }
-
-        return false;
-      },
-    }));
 
     return (
       <div className="internal-note-picker">
         <div className="internal-note-picker-heading">Link to note</div>
-        {items.length ? (
-          <div ref={containerRef} className="internal-note-picker-list" role="menu" aria-label="Link to note">
-            {items.map((item, index) => (
+        {page.items.length ? (
+          <div ref={list} onScroll={onScroll} className="internal-note-picker-list" role="menu" aria-label="Link to note">
+            {spacer(page.offset)}
+            {page.items.map((item, index) => (
               <button
                 key={item.id}
                 type="button"
                 role="menuitem"
                 className="internal-note-picker-row"
-                data-active={index === selectedIndex}
+                data-active={page.offset + index === selected}
+                aria-posinset={page.offset + index + 1}
+                aria-setsize={page.total}
                 aria-label={item.title || "Untitled Note"}
-                onClick={() => selectItem(index)}
+                onClick={() => command(item)}
                 onMouseMove={(event) => {
                   const previous = mousePosition.current;
                   mousePosition.current = { x: event.clientX, y: event.clientY };
                   if (previous && (Math.abs(previous.x - event.clientX) > 3 || Math.abs(previous.y - event.clientY) > 3)) {
-                    selectionFromPointer.current = true;
-                    setSelectedIndex(index);
+                    move(page.offset + index, true);
                   }
                 }}
               >
@@ -151,6 +57,7 @@ export const InternalNoteList = forwardRef<InternalNoteListRef, InternalNoteList
                 {item.is_pinned && <Pin size={12} aria-hidden="true" />}
               </button>
             ))}
+            {spacer(after)}
           </div>
         ) : (
           <div className="internal-note-picker-empty" role="status">No matching notes found</div>
@@ -198,34 +105,9 @@ export const InternalNoteLink = Extension.create({
             ])
             .run();
         },
-        items: async ({ query }: { query: string }) => {
-          let notes = getCachedNotes();
-          try {
-            notes = await getAllNotes();
-            cachedNotesMemory = notes;
-          } catch {
-            // Keep the last available snapshot when the database is unavailable.
-          }
-          if (!normalizeQuery(query || "")) return notes;
-          return notes
-            .map((note, index) => ({
-              note,
-              index,
-              ...scoreDocumentCandidate(query, {
-                id: note.id,
-                title: note.title || "Untitled Note",
-                preview: note.preview || "",
-                search_text: note.preview || "",
-                updated_at: "1970-01-01T00:00:00Z",
-                is_pinned: Boolean(note.is_pinned),
-              }),
-            }))
-            .filter((result) => result.match_type !== "unmatched")
-            .sort((a, b) => b.score - a.score || a.index - b.index)
-            .map((result) => result.note);
-        },
+        items: getLinkSuggestions,
         render: () => {
-          let component: ReactRenderer | null = null;
+          let component: ReactRenderer<InternalNoteListRef> | null = null;
           let popup: TippyInstance[] | null = null;
           let latestProps: SuggestionProps | null = null;
 
@@ -233,8 +115,12 @@ export const InternalNoteLink = Extension.create({
             if (event?.target instanceof Node && component?.element.contains(event.target)) return;
             if (!latestProps?.clientRect || !popup?.[0]) return;
             const rect = latestProps.clientRect();
+            // The shared placement helper assumes 28px slash rows and 12px
+            // padding. Link results also have a heading and a 36px row pitch.
+            // Reserve space for one real row even while the query is loading.
+            const height = 48 + 36 * Math.max(1, latestProps.items.length);
             const { placement, maxHeight } = computeSlashMenuPlacementAndHeight(
-              rect, latestProps.items.length
+              rect, Math.ceil((height - 12) / 28)
             );
             const menu = component?.element.querySelector(".internal-note-picker") as HTMLElement | null;
             if (menu) menu.style.maxHeight = `${maxHeight}px`;
@@ -282,13 +168,16 @@ export const InternalNoteLink = Extension.create({
                 popup?.[0]?.hide();
                 return true;
               }
-              return (component?.ref as any)?.onKeyDown(props) ?? false;
+              return component?.ref?.onKeyDown(props) ?? false;
             },
             onExit: () => {
               window.removeEventListener("resize", updatePosition);
               window.removeEventListener("scroll", updatePosition, true);
               popup?.[0]?.destroy();
               component?.destroy();
+              latestProps = null;
+              popup = null;
+              component = null;
             },
           };
         },
