@@ -18,7 +18,7 @@ import { invoke } from "@tauri-apps/api/core";
  *   and alias modifications immediately across Tauri windows.
  */
 
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { MoveToTrashDialog } from "./components/MoveToTrashDialog";
 import { TrashDialog } from "./components/TrashDialog";
@@ -1615,15 +1615,17 @@ function App() {
     return clearingNotesRef.current;
   }, [activeNoteId, flushPendingTitle, handleSelectNote, pruneHistory, notes]);
 
+  // Keep one IPC subscription while the handler sees the latest committed notes.
+  const clearFromSettings = useEffectEvent(handleClearAllNotes);
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
-    registerClearAllNotesHandler(handleClearAllNotes).then((unlisten) => {
+    registerClearAllNotesHandler(clearFromSettings).then((unlisten) => {
       if (disposed) unlisten();
       else stop = unlisten;
     }).catch(console.error);
     return () => { disposed = true; stop?.(); };
-  }, [handleClearAllNotes]);
+  }, []);
 
   useEffect(() => {
     let disposed = false;

@@ -7,6 +7,7 @@ import { Editor } from "../../editor/Editor";
 import { updateNote, deleteNote, flushEditorNow, flushSaveQueue } from "../../lib/db";
 import { noteCache } from "../../lib/noteCache";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { Editor as TiptapEditor } from "@tiptap/core";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,6 +52,30 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps one native clear-library subscription through note refreshes", async () => {
+    vi.mocked(listen).mockClear();
+    const note = {
+      id: "alpha", title: "alpha", preview: "", is_pinned: false,
+      created_at: "2026-01-01", updated_at: "2026-01-01", content: "alpha",
+    };
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "get_all_notes") return [{ ...note }];
+      if (command === "get_note") return note;
+    });
+    await act(async () => root.render(<App />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    for (const key of ["k", "Escape", "p", "Escape"]) {
+      await act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+          key, metaKey: key !== "Escape", bubbles: true, cancelable: true,
+        }));
+        await vi.advanceTimersByTimeAsync(350);
+      });
+    }
+    const requests = vi.mocked(listen).mock.calls.filter(([name]) => name === "raynote://clear-notes-request");
+    expect(requests).toHaveLength(1);
   });
 
   it.each([
