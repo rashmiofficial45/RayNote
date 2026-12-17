@@ -41,13 +41,14 @@ function remember(id: string) {
   if (recentIds.size > 128) recentIds.delete(recentIds.values().next().value!);
 }
 
-// Safe BroadcastChannel singleton
 let broadcastChannel: BroadcastChannel | null = null;
-if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+function openChannel(): BroadcastChannel | null {
+  if (typeof window === "undefined" || !("BroadcastChannel" in window)) return null;
   try {
-    broadcastChannel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+    return new BroadcastChannel(BROADCAST_CHANNEL_NAME);
   } catch (err) {
     console.warn("BroadcastChannel initialization skipped:", err);
+    return null;
   }
 }
 
@@ -69,11 +70,14 @@ export function broadcastSync(payload: SettingsSyncPayload): void {
     );
   } catch {}
 
-  // 2. BroadcastChannel for same-origin webviews
-  if (broadcastChannel) {
-    try {
-      broadcastChannel.postMessage(message);
-    } catch {}
+  // A one-off sender does not need a persistent receiving channel.
+  const temporary = broadcastChannel ? null : openChannel();
+  try {
+    (broadcastChannel ?? temporary)?.postMessage(message);
+  } catch {
+    // The Tauri transport below can still deliver this change.
+  } finally {
+    temporary?.close();
   }
 
   // 3. Tauri multi-window application bus
@@ -186,6 +190,9 @@ function handlePayload(payload: SyncMessage) {
 function connect() {
   let unlistenTauri: UnlistenFn | null = null;
   let isCleanedUp = false;
+  window.addEventListener("keydown", trackCapsLock, true);
+  window.addEventListener("keyup", trackCapsLock, true);
+  window.addEventListener("blur", resetCapsLock);
 
   // 1. Listen via Tauri Event bus
   listen<SyncMessage>(TAURI_EVENT_NAME, (event) => {
@@ -208,9 +215,8 @@ function connect() {
       handlePayload(e.data as SettingsSyncPayload);
     }
   };
-  if (broadcastChannel) {
-    broadcastChannel.addEventListener("message", handleBcMessage);
-  }
+  broadcastChannel = openChannel();
+  broadcastChannel?.addEventListener("message", handleBcMessage);
 
   // 3. Listen via local DOM custom event
   const handleDomEvent = (e: Event) => {
@@ -260,7 +266,13 @@ function connect() {
     }
     if (broadcastChannel) {
       broadcastChannel.removeEventListener("message", handleBcMessage);
+      broadcastChannel.close();
+      broadcastChannel = null;
     }
+    window.removeEventListener("keydown", trackCapsLock, true);
+    window.removeEventListener("keyup", trackCapsLock, true);
+    window.removeEventListener("blur", resetCapsLock);
+    resetCapsLock();
     window.removeEventListener("notefast_sync_event", handleDomEvent);
     window.removeEventListener("storage", handleStorage);
   };
@@ -277,30 +289,14 @@ export interface ParsedHotkey {
 
 let isCapsLockHeld = false;
 
-if (typeof window !== "undefined") {
-  window.addEventListener(
-    "keydown",
-    (e) => {
-      if (e.code === "CapsLock" || e.key === "CapsLock") {
-        isCapsLockHeld = true;
-      }
-    },
-    true
-  );
+function trackCapsLock(event: KeyboardEvent) {
+  if (event.code === "CapsLock" || event.key === "CapsLock") {
+    isCapsLockHeld = event.type === "keydown";
+  }
+}
 
-  window.addEventListener(
-    "keyup",
-    (e) => {
-      if (e.code === "CapsLock" || e.key === "CapsLock") {
-        isCapsLockHeld = false;
-      }
-    },
-    true
-  );
-
-  window.addEventListener("blur", () => {
-    isCapsLockHeld = false;
-  });
+function resetCapsLock() {
+  isCapsLockHeld = false;
 }
 
 /**

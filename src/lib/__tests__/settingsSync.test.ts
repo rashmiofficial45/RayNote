@@ -178,6 +178,47 @@ describe("Settings Synchronization & Keystroke Utilities (settingsSync.ts)", () 
   });
 
   describe("Settings Sync Channel", () => {
+    it("releases the channel and held Hyper state with the last pane and reconnects on reopen", () => {
+      const postMessage = vi.fn();
+      const close = vi.fn();
+      vi.stubGlobal("BroadcastChannel", class extends EventTarget {
+        postMessage = postMessage;
+        close = close;
+      });
+      const capsDown = () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "CapsLock" }));
+      const first = listenToSettingsSync();
+      const second = listenToSettingsSync();
+      try {
+        capsDown();
+        first();
+        expect(isHyperActive()).toBe(true);
+        expect(close).not.toHaveBeenCalled();
+        second();
+        expect(close).toHaveBeenCalledOnce();
+        expect(isHyperActive()).toBe(false);
+        capsDown();
+        expect(isHyperActive()).toBe(false);
+        broadcastSync({ type: "notes_updated" });
+        expect(postMessage).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledTimes(2);
+        const reopened = listenToSettingsSync();
+        try {
+          capsDown();
+          expect(isHyperActive()).toBe(true);
+          window.dispatchEvent(new KeyboardEvent("keyup", { code: "CapsLock" }));
+          expect(isHyperActive()).toBe(false);
+        } finally {
+          reopened();
+        }
+        expect(close).toHaveBeenCalledTimes(3);
+      } finally {
+        first();
+        second();
+        setCapsLockHeld(false);
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("broadcastSync dispatches local DOM CustomEvent", () => {
       const listener = vi.fn();
       window.addEventListener("notefast_sync_event", listener);
