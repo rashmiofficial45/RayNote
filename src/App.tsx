@@ -64,7 +64,7 @@ import { prepareImport, type PreparedImport } from "./editor/importDocument";
 import { ImportAttachmentsDialog } from "./components/ImportAttachmentsDialog";
 import {
   getRecentNotes,
-  getAllNotes,
+  moveLibraryToTrash,
   getAdjacentNote,
   getNote,
   createNote,
@@ -1564,27 +1564,18 @@ function App() {
       await flushEditorNow();
       flushPendingTitle();
       await flushSaveQueue();
-      const allNotes = await getAllNotes();
-      // SQLite has one writer. Bound pending native calls even for a large library.
-      const deleted = new Set<string>();
-      for (let start = 0; start < allNotes.length; start += 16) {
-        const batch = allNotes.slice(start, start + 16);
-        const results = await Promise.allSettled(batch.map(n => deleteNote(n.id)));
-        results.forEach((result, i) => {
-          if (result.status === "fulfilled") deleted.add(batch[i].id);
-        });
-      }
+      const { moved, failed: failureCount } = await moveLibraryToTrash();
+      const deleted = new Set(moved);
       for (const id of deleted) {
         discardEditorNote(id);
         noteCache.delete(id);
       }
       pruneHistory(deleted);
       activeFetchIdRef.current++;
-      const failureCount = allNotes.length - deleted.size;
-      const remaining = failureCount ? (await getRecentNotes(30).catch(error => {
-        console.error("Failed to refresh after partial deletion", error);
-        return allNotes;
-      })).filter(n => !deleted.has(n.id)) : [];
+      const remaining = (await getRecentNotes(30).catch(error => {
+        console.error("Failed to refresh after bulk move", error);
+        return notes;
+      })).filter(n => !deleted.has(n.id));
       setNotes(remaining);
       clearCachedRecentSearchResults();
       cachedNotesWriterRef.current.cancel();
@@ -1599,7 +1590,7 @@ function App() {
           titleStore.reset();
         }
       }
-      if (!failureCount) {
+      if (!failureCount && !remaining.length) {
         noteCache.clear();
         clearActiveNoteSnapshot();
         navigationHistoryRef.current = { ids: [], index: -1 };
@@ -1611,7 +1602,7 @@ function App() {
       setIsClearingNotes(false);
     });
     return clearingNotesRef.current;
-  }, [activeNoteId, flushPendingTitle, handleSelectNote, pruneHistory]);
+  }, [activeNoteId, flushPendingTitle, handleSelectNote, pruneHistory, notes]);
 
   useEffect(() => {
     let disposed = false;

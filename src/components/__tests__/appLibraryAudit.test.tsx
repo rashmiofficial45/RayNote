@@ -78,14 +78,16 @@ describe('App library and selection regressions', () => {
     const all = Array.from({ length: 35 }, (_, i) => summary(`note-${i}`));
     vi.spyOn(db, 'getRecentNotes').mockResolvedValue(all.slice(0, 30));
     vi.spyOn(db, 'getNote').mockResolvedValue({ ...all[0], content: 'body' });
-    vi.spyOn(db, 'getAllNotes').mockResolvedValue(all);
-    const deleted = vi.spyOn(db, 'deleteNote').mockResolvedValue();
+    const move = vi.spyOn(db, 'moveLibraryToTrash').mockResolvedValue({ moved: all.map(n => n.id), failed: 0 });
+    const discard = vi.spyOn(db, 'discardEditorNote');
     window.confirm = vi.fn().mockReturnValue(true);
     await act(async () => root.render(<App />));
     await act(async () => (host.querySelector('button') as HTMLButtonElement).click());
     expect(state.palette).not.toBeNull();
     await act(async () => { state.palette.onPromptClearAllNotes(); });
-    expect(deleted).toHaveBeenCalledTimes(35);
+    expect(move).toHaveBeenCalledOnce();
+    expect(discard).toHaveBeenCalledTimes(35);
+    expect(discard).toHaveBeenCalledWith("note-34");
     expect(localStorage.getItem('notefast_active_note_content')).toBeNull();
   });
   it('drains dirty editor writes before deleting its row and marks it discarded for switching', async () => {

@@ -833,6 +833,7 @@ pub fn run() {
             create_note_with_content,
             update_note,
             discard_recovery_draft,
+            move_library_to_trash,
             delete_note,
             list_trashed_notes,
             restore_trashed_note,

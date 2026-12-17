@@ -10,6 +10,8 @@
 //!   on note mutations with precomputed lowercase titles, eliminating heap re-allocations on reads.
 
 mod drafts;
+mod trash;
+pub use trash::TrashOutcome;
 pub(crate) mod recovery;
 use rusqlite::{Connection, Result, params, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};

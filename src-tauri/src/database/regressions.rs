@@ -270,3 +270,28 @@ fn missing_update_trigger_repairs_stale_fts_even_with_identical_row_counts() {
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn bulk_trash_freezes_targets_rolls_back_partial_rows_and_refreshes_fts() {
+    library(|db| {
+        for i in 0..205 { add(db, &format!("id{i}"), "Project", "meeting agenda"); }
+        let snapshot = db.get_all_notes_arc().unwrap();
+        let ids = snapshot.iter().map(|n| (n.id.clone(), n.updated_at.clone())).collect::<Vec<_>>();
+        db.update_note("id1", "Changed", "updated").unwrap();
+        add(db, "later", "Fresh", "preserve");
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER fail_one BEFORE DELETE ON notes WHEN old.id='id4'
+             BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        let result = db.move_confirmed_to_trash(&ids);
+        assert_eq!((result.moved.len(),result.failed),(203,2));
+        assert_eq!(db.get_all_notes().unwrap().len(),3);
+        assert_eq!(db.get_note("id1").unwrap().unwrap().content,"updated");
+        assert!(db.get_note("later").unwrap().is_some());
+        assert!(db.get_note("id4").unwrap().is_some());
+        assert_eq!(db.search_documents("agenda",30).unwrap().len(),1);
+        assert_eq!(db.restore_all_trashed_notes().unwrap(),203);
+        assert_eq!(db.get_note_count().unwrap(),206);
+        assert_eq!(db.move_library_to_trash().unwrap().failed,1);
+        assert_eq!(db.get_note_count().unwrap(),1);
+    });
+}

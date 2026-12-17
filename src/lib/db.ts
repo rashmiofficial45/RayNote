@@ -125,6 +125,10 @@ export async function createNoteWithContent(title: string, content: string): Pro
   return { ...summary, content };
 }
 
+export function moveLibraryToTrash(): Promise<{ moved: string[]; failed: number }> {
+  return invoke("move_library_to_trash");
+}
+
 let saveQueue: Promise<unknown> = Promise.resolve();
 let activeEditorFlush: (() => Promise<void> | void) | null = null;
 let activeEditorDiscard: ((id: string) => void) | null = null;

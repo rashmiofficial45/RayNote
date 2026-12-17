@@ -294,6 +294,13 @@ pub async fn discard_recovery_draft(db: State<'_, Arc<Database>>, id: String) ->
 }
 
 #[tauri::command]
+pub async fn move_library_to_trash(db: State<'_, Arc<Database>>) -> Result<crate::database::TrashOutcome, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.move_library_to_trash().map_err(|e| e.to_string()))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn delete_note(db: State<'_, Arc<Database>>, id: String) -> Result<(), String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
