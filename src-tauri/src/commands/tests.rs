@@ -1,5 +1,16 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn settings_matches_the_visible_floating_note_only_while_focused() {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
+
+    assert_eq!(settings_level(true, true, true), NSFloatingWindowLevel);
+    assert_eq!(settings_level(false, true, true), NSNormalWindowLevel);
+    assert_eq!(settings_level(true, false, true), NSNormalWindowLevel);
+    assert_eq!(settings_level(true, true, false), NSNormalWindowLevel);
+}
+
 fn exported_markdown(content: &str) -> String {
     let dir = std::env::temp_dir().join(format!("raynote_export_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();

@@ -867,6 +867,15 @@ pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> R
                 }
             }
         }).map_err(|err| err.to_string())?;
+        // The listener belongs to this window and is dropped on destruction.
+        // Resolve the live window on focus changes without retaining its webview.
+        settings_window.on_window_event(move |event| {
+            if let tauri::WindowEvent::Focused(_) = event {
+                if let Some(window) = app.get_webview_window("settings") {
+                    order_settings_window(&window, false);
+                }
+            }
+        });
         crate::install_window_glass(&settings_window, crate::WindowGlass::Settings);
         crate::stage_window_for_render(&settings_window);
     }
@@ -883,6 +892,52 @@ pub(crate) fn show_requested_software_updates(window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn settings_level(
+    focused: bool,
+    panel_visible: bool,
+    floating: bool,
+) -> objc2_app_kit::NSWindowLevel {
+    if focused && panel_visible && floating {
+        objc2_app_kit::NSFloatingWindowLevel
+    } else {
+        objc2_app_kit::NSNormalWindowLevel
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn order_settings_window(window: &tauri::WebviewWindow, reveal: bool) {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSWindow};
+    use tauri::Manager;
+
+    let Ok(ptr) = window.ns_window() else { return };
+    // SAFETY: Tauri owns the live window. Both reveal and AppKit focus events
+    // run on the main thread. Read current key status to ignore stale events.
+    let Some(native) = (unsafe { ptr.cast::<NSWindow>().as_ref() }) else {
+        return;
+    };
+    let focused = reveal || native.isKeyWindow();
+    let floating = window
+        .state::<AlwaysOnTopState>()
+        .0
+        .load(std::sync::atomic::Ordering::Acquire);
+    let panel_visible = window
+        .get_webview_window("main")
+        .is_some_and(|panel| panel.is_visible().unwrap_or(false));
+    // AppKit orders windows within each level. Match the floating note while
+    // using Settings and return to ordinary window ordering on blur.
+    let level = settings_level(focused, panel_visible, floating);
+    if native.level() != level {
+        native.setLevel(level);
+    }
+    if reveal {
+        native.setAlphaValue(1.0);
+        native.makeKeyAndOrderFront(None);
+    } else if level == NSFloatingWindowLevel && native.isVisible() {
+        native.orderFront(None);
+    }
+}
+
 pub(crate) fn show_settings_window(settings_window: &tauri::WebviewWindow) {
     let _ = settings_window.unminimize();
     let _ = settings_window.show();
@@ -895,12 +950,7 @@ pub(crate) fn show_settings_window(settings_window: &tauri::WebviewWindow) {
         let app_class = objc2::class!(NSApplication);
         let shared_app: *mut AnyObject = msg_send![app_class, sharedApplication];
         let _: () = msg_send![shared_app, activateIgnoringOtherApps: true];
-        if let Ok(ptr) = settings_window.ns_window() {
-            if let Some(ns_win) = (ptr as *mut AnyObject).as_ref() {
-                let _: () = msg_send![ns_win, setAlphaValue: 1.0_f64];
-                let _: () = msg_send![ns_win, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
-            }
-        }
+        order_settings_window(settings_window, true);
     }
 }
 
