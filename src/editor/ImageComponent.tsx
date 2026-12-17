@@ -12,6 +12,7 @@ import { ImageCropModal } from "./ImageCropModal";
 export const ImageFullscreenContext = createContext(false);
 
 export function ImageComponent({
+  editor,
   node,
   updateAttributes,
   selected,
@@ -206,6 +207,7 @@ export function ImageComponent({
       {/* Fullscreen Crop & Edit Modal */}
       {isFullscreen && isCropOpen && (
         <ImageCropModal
+          editor={editor}
           src={src}
           alt={alt}
           isOpen={isCropOpen}

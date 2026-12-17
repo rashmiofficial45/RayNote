@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import type { Editor } from "@tiptap/core";
 import { createPortal } from "react-dom";
 import { Check, RotateCcw, ChevronDown, Crop as CropIcon, Download } from "lucide-react";
 
 export interface ImageCropModalProps {
+  editor?: Editor;
   src: string;
   isOpen: boolean;
   onClose: () => void;
@@ -19,6 +21,7 @@ interface AspectRatioItem {
 }
 
 export function ImageCropModal({
+  editor,
   src,
   isOpen,
   onClose,
@@ -35,7 +38,13 @@ export function ImageCropModal({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const imageElementRef = useRef<HTMLImageElement>(null);
+  const cropSource = useRef<HTMLImageElement | null>(null);
+  const encoding = useRef(false);
+  const generation = useRef(0);
+  React.useLayoutEffect(() => () => {
+    generation.current++;
+    encoding.current = false;
+  }, [isOpen, src, editor]);
 
   // Aspect ratio presets
   const aspectOptions: AspectRatioItem[] = [
@@ -51,10 +60,22 @@ export function ImageCropModal({
   useEffect(() => {
     if (!isOpen || !src) return;
     const img = new Image();
+    // Reuse the decoded source for export. Keep the display image independent
+    // so servers without canvas permissions can still show their preview.
+    if (/^https?:/i.test(src)) {
+      img.crossOrigin = "anonymous";
+      img.onerror = () => {
+        img.onerror = null;
+        img.removeAttribute("crossorigin");
+        img.src = src;
+      };
+    }
     img.onload = () => {
+      cropSource.current = img;
       setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
     };
     img.src = src;
+    return () => { img.onload = img.onerror = null; cropSource.current = null; };
   }, [isOpen, src]);
 
   // Compute display size fit into container
@@ -208,104 +229,69 @@ export function ImageCropModal({
     window.addEventListener("mouseup", onMouseUp);
   };
 
-  // Perform crop on HTML5 Canvas and save
-  const handleSaveCrop = () => {
-    if (!naturalSize || !displaySize || !cropRect) return;
+  function download(href: string, filename: string) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
 
+  function encodeCrop(save: boolean) {
+    const image = cropSource.current;
+    if (encoding.current || !image?.naturalWidth || !displaySize || !naturalSize || !cropRect) return;
     const scaleX = naturalSize.width / displaySize.width;
     const scaleY = naturalSize.height / displaySize.height;
-
-    const realCropX = Math.round(cropRect.x * scaleX);
-    const realCropY = Math.round(cropRect.y * scaleY);
-    const realCropWidth = Math.round(cropRect.width * scaleX);
-    const realCropHeight = Math.round(cropRect.height * scaleY);
-
     const canvas = document.createElement("canvas");
-    canvas.width = realCropWidth;
-    canvas.height = realCropHeight;
+    canvas.width = Math.max(1, Math.round(cropRect.width * scaleX));
+    canvas.height = Math.max(1, Math.round(cropRect.height * scaleY));
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    const token = generation.current;
+    const doc = editor?.state.doc;
+    const valid = () => generation.current === token &&
+      (!editor || (!editor.isDestroyed && editor.state.doc === doc));
+    const finish = () => { if (token === generation.current) encoding.current = false; };
+    encoding.current = true;
+    try {
+      ctx.drawImage(image, Math.round(cropRect.x * scaleX), Math.round(cropRect.y * scaleY),
+        canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+      // Preserve all source pixels. Only the editor needs a data URL.
+      canvas.toBlob(blob => {
+        canvas.width = canvas.height = 0;
+        if (!blob || !valid()) return finish();
+        if (!save) {
+          const url = URL.createObjectURL(blob);
+          try { download(url, alt || `raynote-cropped-${Date.now()}.png`); }
+          finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); finish(); }
+          return;
+        }
+        const reader = new FileReader();
+        reader.onloadend = finish;
+        reader.onload = () => {
+          if (!valid() || typeof reader.result !== "string") return;
+          onSave(reader.result);
+          onClose();
+        };
+        reader.readAsDataURL(blob);
+      }, "image/png");
+    } catch (error) {
+      canvas.width = canvas.height = 0;
+      finish();
+      console.error("Could not encode the selected crop", error);
+    }
+  }
 
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      ctx.drawImage(
-        img,
-        realCropX,
-        realCropY,
-        realCropWidth,
-        realCropHeight,
-        0,
-        0,
-        realCropWidth,
-        realCropHeight
-      );
-      const croppedDataUrl = canvas.toDataURL("image/png");
-      onSave(croppedDataUrl);
-      onClose();
-    };
-    img.src = src;
-  };
-
-  // Download image (current cropped preview if active, or original src)
+  const handleSaveCrop = () => encodeCrop(true);
   const handleDownload = () => {
     if (!src) return;
-
-    if (
-      naturalSize &&
-      displaySize &&
-      cropRect &&
-      (cropRect.x !== 0 ||
-        cropRect.y !== 0 ||
-        cropRect.width !== displaySize.width ||
-        cropRect.height !== displaySize.height)
-    ) {
-      const scaleX = naturalSize.width / displaySize.width;
-      const scaleY = naturalSize.height / displaySize.height;
-
-      const realCropX = Math.round(cropRect.x * scaleX);
-      const realCropY = Math.round(cropRect.y * scaleY);
-      const realCropWidth = Math.round(cropRect.width * scaleX);
-      const realCropHeight = Math.round(cropRect.height * scaleY);
-
-      const canvas = document.createElement("canvas");
-      canvas.width = realCropWidth;
-      canvas.height = realCropHeight;
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          ctx.drawImage(
-            img,
-            realCropX,
-            realCropY,
-            realCropWidth,
-            realCropHeight,
-            0,
-            0,
-            realCropWidth,
-            realCropHeight
-          );
-          const dataUrl = canvas.toDataURL("image/png");
-          const a = document.createElement("a");
-          a.href = dataUrl;
-          a.download = alt || `raynote-cropped-${Date.now()}.png`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-        };
-        img.src = src;
-        return;
-      }
+    if (displaySize && cropRect && (cropRect.x || cropRect.y ||
+        cropRect.width !== displaySize.width || cropRect.height !== displaySize.height)) {
+      encodeCrop(false);
+    } else {
+      download(src, alt || `raynote-image-${Date.now()}.png`);
     }
-
-    const a = document.createElement("a");
-    a.href = src;
-    a.download = alt || `raynote-image-${Date.now()}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
   };
 
   if (!isOpen) return null;
@@ -405,7 +391,6 @@ export function ImageCropModal({
           >
             {/* The Background Display Image */}
             <img
-              ref={imageElementRef}
               src={src}
               alt="Crop preview"
               className="block w-full h-full select-none object-contain rounded-lg"
