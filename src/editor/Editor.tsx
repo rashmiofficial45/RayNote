@@ -458,7 +458,8 @@ export function Editor({
         if (halfOpenRetryTimerRef.current) clearTimeout(halfOpenRetryTimerRef.current);
         if (!/NOTE_REVISION_CONFLICT|NOTE_NOT_FOUND|Query returned no rows/.test(message)
             && currentNoteIdRef.current === currentId && !currentEditor.isDestroyed) {
-          const delay = Math.min(60_000, 750 * 2 ** Math.min(attempts - 1, 7));
+          const delay = attempts < 5 ? 750 * 2 ** (attempts - 1)
+            : Math.min(60_000, 10_000 * 2 ** Math.min(attempts - 5, 3));
           halfOpenRetryTimerRef.current = setTimeout(() => {
             halfOpenRetryTimerRef.current = null;
             if (currentNoteIdRef.current !== currentId || currentEditor.isDestroyed ||
