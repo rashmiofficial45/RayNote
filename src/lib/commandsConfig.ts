@@ -136,18 +136,24 @@ export const DEFAULT_COMMANDS: CommandRow[] = [
   { id: "tables", title: "Tables & Embeds", hotkey: "/table & /video", enabled: true, category: "extensions" },
 ];
 
-/**
- * Retrieves the current commands configuration from localStorage, falling back to defaults.
- */
+// Key the last validated list by its actual stored value so local writes,
+// cross-window changes and preference resets are all visible immediately.
+let validated: { source: string; rows: CommandRow[] } | undefined;
+
 export function getStoredCommandsConfig(): CommandRow[] {
   if (typeof window === "undefined") return DEFAULT_COMMANDS;
   const saved = safeLocalStorageGetItem("notefast_commands_config");
   if (!saved) return DEFAULT_COMMANDS;
+  if (validated?.source === saved) return validated.rows;
   try {
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed)) return DEFAULT_COMMANDS;
-    return DEFAULT_COMMANDS.map((def) => {
-      const found = parsed.find((p: any) => p && p.id === def.id);
+    const overrides = new Map<string, CommandRow>();
+    for (const row of parsed) {
+      if (typeof row?.id === "string" && !overrides.has(row.id)) overrides.set(row.id, row);
+    }
+    const rows = DEFAULT_COMMANDS.map((def) => {
+      const found = overrides.get(def.id);
       if (!found) return def;
       const command = { ...def, ...found, title: def.title };
       // Keep built-in non-shortcuts (e.g. "---" and "/") and discard invalid legacy overrides.
@@ -157,6 +163,8 @@ export function getStoredCommandsConfig(): CommandRow[] {
       }
       return command;
     });
+    validated = { source: saved, rows };
+    return rows;
   } catch {
     return DEFAULT_COMMANDS;
   }

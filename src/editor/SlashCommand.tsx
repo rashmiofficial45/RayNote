@@ -1,7 +1,7 @@
 import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
 import { getStoredCommandsConfig } from "../lib/commandsConfig";
 import { Extension } from "@tiptap/react";
-import Suggestion, { SuggestionProps, SuggestionKeyDownProps, SuggestionOptions, exitSuggestion, findSuggestionMatch } from "@tiptap/suggestion";
+import Suggestion, { SuggestionProps, SuggestionKeyDownProps, SuggestionOptions, exitSuggestion } from "@tiptap/suggestion";
 import { ReactRenderer } from "@tiptap/react";
 import { PluginKey, type Transaction } from "@tiptap/pm/state";
 import { getEditorNoteId } from "../lib/db";
@@ -639,12 +639,10 @@ export const SlashCommand = Extension.create({
   addOptions() {
     return {
       suggestion: {
+        // The built-in "/" is the only single-character trigger allowed by
+        // shortcut validation. Read live feature flags only for actual matches.
         char: "/",
         pluginKey: slashCommandKey,
-        findSuggestionMatch: (config: Parameters<typeof findSuggestionMatch>[0]) => {
-          const trigger = getStoredCommandsConfig().find(c => c.id === "slash")?.hotkey;
-          return findSuggestionMatch({ ...config, char: trigger?.length === 1 ? trigger : "/" });
-        },
         command: ({
           editor,
           range,

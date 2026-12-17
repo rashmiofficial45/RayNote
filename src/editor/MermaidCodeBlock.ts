@@ -38,11 +38,14 @@ function actionButton(label: string, icon: keyof typeof icons) {
   return button;
 }
 
-export const MermaidCodeBlock = CodeBlock.extend<CodeBlockOptions & { lowlight: ReturnType<typeof createLowlight> }>({
+export const MermaidCodeBlock = CodeBlock.extend<CodeBlockOptions & {
+  lowlight: ReturnType<typeof createLowlight>;
+  loadLanguage?: (language: string) => Promise<boolean>;
+}>({
   addProseMirrorPlugins() {
     return [
       ...(this.parent?.() ?? []),
-      incrementalCodeHighlight(this.name, this.options.lowlight, this.options.defaultLanguage),
+      incrementalCodeHighlight(this.name, this.options.lowlight, this.options.defaultLanguage, this.options.loadLanguage),
     ];
   },
 

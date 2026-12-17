@@ -151,10 +151,12 @@ export const LOWLIGHT_LANGUAGE_LOADERS: Record<string, () => Promise<any>> = {
   ruby: () => import("highlight.js/lib/languages/ruby"),
 };
 
+const pendingGrammars = new Map<string, Promise<void>>();
+
 export async function ensureLanguageLoaded(lang: string): Promise<boolean> {
   if (!lang || typeof lang !== "string") return false;
   const raw = lang.toLowerCase().trim();
-  const canonical = LANGUAGE_ALIASES[raw] || raw;
+  const canonical = Object.prototype.hasOwnProperty.call(LANGUAGE_ALIASES, raw) ? LANGUAGE_ALIASES[raw] : raw;
 
   if (lowlight.registered(canonical)) {
     if (!lowlight.registered(raw)) {
@@ -163,17 +165,19 @@ export async function ensureLanguageLoaded(lang: string): Promise<boolean> {
     return true;
   }
 
+  if (!Object.prototype.hasOwnProperty.call(LOWLIGHT_LANGUAGE_LOADERS, canonical)) return false;
   const loader = LOWLIGHT_LANGUAGE_LOADERS[canonical];
-  if (!loader) {
-    // Unknown languages are silently ignored without throwing
-    return false;
-  }
 
   try {
-    const mod = await loader();
-    const grammar = mod.default || mod;
-    lowlight.register(canonical, grammar);
-    if (raw !== canonical) {
+    let loading = pendingGrammars.get(canonical);
+    if (!loading) {
+      loading = loader().then(mod => {
+        lowlight.register(canonical, mod.default || mod);
+      }).finally(() => pendingGrammars.delete(canonical));
+      pendingGrammars.set(canonical, loading);
+    }
+    await loading;
+    if (raw !== canonical && !lowlight.registered(raw)) {
       lowlight.registerAlias(canonical, [raw]);
     }
     return true;
@@ -186,23 +190,8 @@ export async function ensureLanguageLoaded(lang: string): Promise<boolean> {
 /**
  * Scans a note payload (TipTap JSON string, JSON object, or Markdown) for all declared code block languages.
  */
-const codeLanguagesByNode = new WeakMap<object, string[]>();
-const noCodeLanguages: string[] = [];
-function scanProseMirrorLanguages(node: any): string[] {
-  if (node.isText || (node.isTextblock && node.type?.name !== "codeBlock")) return noCodeLanguages;
-  const cached = codeLanguagesByNode.get(node);
-  if (cached) return cached;
-  const found = new Set<string>();
-  if (node.type?.name === "codeBlock" && node.attrs?.language) found.add(String(node.attrs.language).toLowerCase().trim());
-  if (!node.isTextblock && typeof node.forEach === "function") node.forEach((child: any) => scanProseMirrorLanguages(child).forEach(language => found.add(language)));
-  const result = [...found];
-  codeLanguagesByNode.set(node, result);
-  return result;
-}
-
 export function scanCodeBlockLanguages(content: unknown): string[] {
   if (!content) return [];
-  if (typeof content === "object" && typeof (content as any).type?.name === "string" && typeof (content as any).forEach === "function") return scanProseMirrorLanguages(content);
   const languages = new Set<string>();
 
   if (typeof content === "string") {
@@ -397,6 +386,7 @@ export function getExtensions(
     Typography,
     MermaidCodeBlock.configure({
       lowlight,
+      loadLanguage: ensureLanguageLoaded,
       defaultLanguage: "bash",
       exitOnTripleEnter: true,
       exitOnArrowDown: true,

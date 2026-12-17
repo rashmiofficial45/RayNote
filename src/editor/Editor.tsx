@@ -43,7 +43,7 @@ import { titleStore } from "../lib/titleStore";
 import { saveStatusStore } from "../lib/saveStatusStore";
 import { SwitchConflictInfo } from "../components/SwitchConflictModal";
 import { clearActiveNoteSnapshot } from "../lib/storage";
-import { preloadLanguagesForContent, scanCodeBlockLanguages, ensureLanguageLoaded } from "./extensions";
+import { preloadLanguagesForContent } from "./extensions";
 import { EditorContextMenu } from "./EditorContextMenu";
 import { resolveContextMenuState, ContextMenuState } from "./contextMenuUtils";
 import { LinkPopover, LinkPopoverData } from "./LinkPopover";
@@ -533,12 +533,6 @@ export function Editor({
       if (consecutiveSaveFailuresRef.current >= 5) {
         // Fresh edits trigger 1 half-open save attempt
         isHalfOpenAttemptRef.current = true;
-      }
-
-      // Pre-fetch any newly typed code block grammar in the background so it highlights on the next keystroke
-      const langs = scanCodeBlockLanguages(editorInstance?.state?.doc);
-      for (const l of langs) {
-        ensureLanguageLoaded(l);
       }
 
       const now = Date.now();
