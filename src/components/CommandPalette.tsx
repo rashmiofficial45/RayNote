@@ -67,6 +67,7 @@ import { invoke } from "@tauri-apps/api/core";
 export interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
+  onEscapeClose?: () => void;
   notes: NoteSummary[];
   activeNoteId: string | null;
   initialView?: PaletteView;
@@ -121,6 +122,7 @@ export interface ActionItem {
 export function CommandPalette({
   isOpen,
   onClose,
+  onEscapeClose = onClose,
   notes,
   activeNoteId,
   initialView = "actions",
@@ -1000,7 +1002,7 @@ export function CommandPalette({
           setSearch("");
           setSelectedIndex(0);
         } else {
-          onClose();
+          onEscapeClose();
         }
         return;
       }
@@ -1052,6 +1054,7 @@ export function CommandPalette({
       selectedIndex,
       onOpenSmartSearch,
       onClose,
+      onEscapeClose,
     ]
   );
 

@@ -651,6 +651,23 @@ function App() {
   const hasBlockingDialog = Boolean(droppedFilePrompt || previewFile || pendingImport || switchConflict);
   const visiblePanel = hasBlockingDialog ? null : activePanel;
 
+  const dismissPanelOnEscape = useCallback(() => {
+    if (!visiblePanel || visiblePanel === "trash") return;
+    const selector = {
+      notes: ".smart-search-modal",
+      shortcuts: ".shortcuts-modal-container",
+      palette: ".command-palette",
+      find: ".find-bar-container",
+    }[visiblePanel];
+    setActivePanel(panel => panel === visiblePanel ? null : panel);
+    // Restore the selection before the input unmounts. Deferring focus can
+    // lose a keystroke or take focus back from a newly opened control.
+    if (!document.hasFocus() || !document.activeElement?.closest(selector) ||
+        !activeNoteId || getEditorNoteId() !== activeNoteId) return;
+    const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;
+    if (editor && !editor.isDestroyed && editor.isEditable) editor.view.focus();
+  }, [activeNoteId, visiblePanel]);
+
   useEffect(() => {
     if (hasBlockingDialog) setActivePanel(null);
   }, [hasBlockingDialog]);
@@ -2182,31 +2199,15 @@ function App() {
           setDroppedFilePrompt(null);
           return;
         }
-        if (visiblePanel === "shortcuts") {
-          e.preventDefault();
-          closeShortcuts();
-          return;
-        }
-        if (visiblePanel === "notes") {
+        if (visiblePanel === "shortcuts" || visiblePanel === "notes" || visiblePanel === "find") {
           e.preventDefault();
           e.stopPropagation();
-          closeSmartSearch();
-          // Return the current selection synchronously, before the search input
-          // unmounts. A deferred focus could steal the next keystroke from another panel.
-          if (document.hasFocus() && document.activeElement?.closest(".smart-search-modal") &&
-              activeNoteId && getEditorNoteId() === activeNoteId &&
-              editor && !editor.isDestroyed && editor.isEditable) {
-            editor.view.focus();
-          }
+          dismissPanelOnEscape();
           return;
         }
         if (visiblePanel === "palette") {
           // Let the palette handle Escape from its own controls, including subviews.
           if (!(e.target instanceof Element && e.target.closest(".command-palette"))) closePalette();
-          return;
-        }
-        if (visiblePanel === "find") {
-          closeFind();
           return;
         }
         if (dismissSlashCommand(editor)) {
@@ -2270,8 +2271,7 @@ function App() {
     handleOpenSmartSearch,
     closePalette,
     closeSmartSearch,
-    closeShortcuts,
-    closeFind,
+    dismissPanelOnEscape,
   ]);
 
   useEffect(() => {
@@ -2456,6 +2456,7 @@ function App() {
         <CommandPalette
           isOpen
           onClose={closePalette}
+          onEscapeClose={dismissPanelOnEscape}
           key={paletteInitialView}
           onEditorCommand={activeNoteId && readOnlyNoteId !== activeNoteId ? id => {
             const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;

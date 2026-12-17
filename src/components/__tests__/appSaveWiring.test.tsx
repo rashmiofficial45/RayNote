@@ -53,9 +53,18 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(["caret", "pending search", "background", "read-only", "other control"])(
-    "returns Escape from Smart Search to the current editable note only (%s)",
-    async scenario => {
+  it.each([
+    ...["caret", "pending search", "background", "read-only", "other control"].map(scenario => ({
+      panel: "Smart Search", key: "p", selector: ".smart-search-modal", scenario,
+    })),
+    { panel: "Command Palette", key: "k", selector: ".command-palette", scenario: "caret" },
+    { panel: "Command Palette", key: "k", selector: ".command-palette", scenario: "submenu" },
+    { panel: "Shortcuts", key: "/", selector: ".shortcuts-overlay", scenario: "caret" },
+    { panel: "Find", key: "f", selector: ".find-bar-container", scenario: "caret" },
+    { panel: "Find", key: "f", selector: ".find-bar-container", scenario: "background" },
+  ])(
+    "returns Escape from $panel to the current editable note only ($scenario)",
+    async ({ key, selector, scenario }) => {
       const note = {
         id: "alpha", title: "alpha", preview: "", is_pinned: false, created_at: "2026-01-01", updated_at: "2026-01-01",
         content: JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "alpha" }] }] }),
@@ -79,11 +88,21 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
         editor.commands.setTextSelection(selection);
         editor.view.focus();
       });
-      press("p", true);
+      press(key, true);
       // The window activation fallback stops handling typing after 1.5 seconds.
       await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
-      const input = container.querySelector<HTMLInputElement>(".smart-search-input")!;
+      const input = container.querySelector<HTMLInputElement>(selector + " input")!;
       expect(document.activeElement).toBe(input);
+      if (scenario === "submenu") {
+        const appearance = Array.from(container.querySelectorAll<HTMLButtonElement>(".command-item"))
+          .find(button => button.textContent?.includes("Appearance Mode"))!;
+        act(() => appearance.click());
+        expect(input.placeholder).toContain("Choose appearance");
+        press("Escape");
+        expect(input.placeholder).toContain("Search commands");
+        expect(document.activeElement).toBe(input);
+        expect(editor.view.hasFocus()).toBe(false);
+      }
       if (scenario === "pending search") {
         act(() => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Bravo");
@@ -97,9 +116,9 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
       if (scenario === "read-only") act(() => { editor.setEditable(false); });
       const other = container.querySelector<HTMLButtonElement>("button")!;
       if (scenario === "other control") other.focus();
-      const restore = scenario === "caret" || scenario === "pending search";
+      const restore = scenario === "caret" || scenario === "pending search" || scenario === "submenu";
       press("Escape");
-      expect(container.querySelector(".smart-search-overlay")).toBeNull();
+      expect(container.querySelector(selector)).toBeNull();
       expect(editor.view.hasFocus()).toBe(restore);
       if (restore) expect(editor.state.selection).toMatchObject(selection);
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });
