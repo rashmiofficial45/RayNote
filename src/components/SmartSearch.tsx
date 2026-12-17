@@ -5,6 +5,7 @@ import {
   NoteSummary,
   searchDocuments,
   getRecentSearchResults,
+  getRecentNotes,
   flushEditorNow,
   flushSaveQueue,
 } from "../lib/db";
@@ -23,6 +24,7 @@ export interface SmartSearchProps {
   onSelectNote: (id: string, summaryHint?: NoteSummary) => void;
   activeNoteId?: string | null;
   notes?: NoteSummary[];
+  onRefreshRecents?: (notes: NoteSummary[]) => void;
 }
 
 // In-memory module cache for instant (0ms) recent notes presentation
@@ -46,6 +48,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
   isOpen,
   onClose,
   onSelectNote,
+  onRefreshRecents,
   notes,
 }) => {
   const [query, setQuery] = useState("");
@@ -146,16 +149,15 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
         setResults(cachedRecentNotes);
         setSelectedIndex(0);
       }
-      flushEditorNow().then(() => flushSaveQueue()).then(() => {
-        getRecentSearchResults(30)
-          .then((recentNotes) => {
-            if (requestIdRef.current === reqId) {
-              cachedRecentNotes = recentNotes;
-              setResults(recentNotes);
-              setSelectedIndex(0);
-            }
-          })
-          .catch(console.error);
+      flushEditorNow().then(() => flushSaveQueue()).then(async () => {
+        if (requestIdRef.current !== reqId) return;
+        const summaries = onRefreshRecents ? await getRecentNotes(30) : undefined;
+        const fresh = summaries ? summaries.map(noteToSearchResult) : await getRecentSearchResults(30);
+        if (requestIdRef.current !== reqId) return;
+        if (summaries) onRefreshRecents?.(summaries);
+        cachedRecentNotes = fresh;
+        setResults(fresh);
+        setSelectedIndex(0);
       }).catch(console.error);
       return;
     }

@@ -1327,17 +1327,8 @@ function App() {
     // 1. Open SmartSearch immediately (0ms) with existing cached recents
     setActivePanel("notes");
 
-    // 2. Concurrently flush in-flight editor/title saves and replace with fresh recents once drained
-    const pendingFlush = flushEditorNow();
+    // The panel owns the post-flush read and shares its summaries with App.
     flushPendingTitle();
-    pendingFlush.then(() => flushSaveQueue()).then(async () => {
-      try {
-        const freshRecents = await getRecentNotes(30);
-        setRecentNotes(freshRecents);
-      } catch (e) {
-        console.error("Failed to refresh recents on smart search open:", e);
-      }
-    }).catch(console.error);
   }, [flushPendingTitle]);
 
   const pendingCachedNotesJsonRef = useRef<string | null>(null);
@@ -2519,6 +2510,7 @@ function App() {
       />
 
       <SmartSearch
+        onRefreshRecents={setRecentNotes}
         isOpen={visiblePanel === "notes"}
         onClose={closeSmartSearch}
         onSelectNote={handleSelectNote}
