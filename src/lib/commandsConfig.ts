@@ -219,11 +219,17 @@ export function detectShortcutConflict(
   const shortcutKey = (hotkey: string) => splitHotkeyToKeys(hotkey.trim().toUpperCase()).join("");
   const normalizedNew = shortcutKey(newHotkey);
   const targetId = normalizeId(commandId);
+  // set_toggle_shortcut registers ⇧⌘N alongside the default toggle. Account for
+  // both keys when assigning another command and when restoring the toggle.
+  const toggleAlias = (id: string, key: string) =>
+    id === "toggle" && key === "⇧⌘SPACE" ? "⇧⌘N" : null;
+  const newAlias = toggleAlias(targetId, normalizedNew);
 
   for (const cmd of list) {
     if (cmd.id === commandId || normalizeId(cmd.id) === targetId) continue;
-    if (cmd.enabled === false) continue;
-    if (cmd.hotkey && shortcutKey(cmd.hotkey) === normalizedNew) {
+    if (cmd.enabled === false || !cmd.hotkey) continue;
+    const existing = shortcutKey(cmd.hotkey);
+    if (existing === normalizedNew || existing === newAlias || toggleAlias(cmd.id, existing) === normalizedNew) {
       return cmd;
     }
   }

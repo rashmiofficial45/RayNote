@@ -1545,8 +1545,8 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
             .accelerator("CmdOrCtrl+Shift+Space")
             .build(&app)
             .map_err(|e| e.to_string())?;
+        // ⇧⌘N toggles the panel. New Note uses the editor's configurable shortcut.
         let new_i = MenuItemBuilder::with_id("new", "New Note")
-            .accelerator("CmdOrCtrl+Shift+N")
             .build(&app)
             .map_err(|e| e.to_string())?;
         let settings_i = MenuItemBuilder::with_id("settings", "Settings...")

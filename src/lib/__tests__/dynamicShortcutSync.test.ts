@@ -129,6 +129,22 @@ describe("Dynamic Keyboard Shortcut Synchronization", () => {
       expect(detectShortcutConflict("⌥⌘C", "copy", DEFAULT_COMMANDS)?.id).toBe("code_block");
     });
 
+    it("reserves ⇧⌘N only while the default global toggle is enabled", () => {
+      expect(getCommandHotkey(DEFAULT_COMMANDS, "create").hotkey).toBe("⌘N");
+      expect(detectShortcutConflict("⇧⌘N", "create", DEFAULT_COMMANDS)?.id).toBe("toggle");
+      expect(detectShortcutConflict("⌘⇧N", "toggle", DEFAULT_COMMANDS)).toBeNull();
+      for (const change of [{ enabled: false }, { hotkey: "⌥⌘J" }]) {
+        const commands = DEFAULT_COMMANDS.map(row => row.id === "toggle" ? { ...row, ...change } : row);
+        expect(detectShortcutConflict("⌘⇧N", "create", commands)).toBeNull();
+      }
+    });
+
+    it("checks the alias again before restoring the default toggle", () => {
+      const commands = DEFAULT_COMMANDS.map(row => row.id === "create" ? { ...row, hotkey: "⌘⇧N" } : row);
+      expect(detectShortcutConflict("⇧⌘Space", "toggle", commands)?.id).toBe("create");
+      expect(detectShortcutConflict("⌥⌘J", "toggle", commands)).toBeNull();
+    });
+
     it("passes configured Cut, Copy, and Paste keys to the native menu", () => {
       const configuration = DEFAULT_COMMANDS.map((command) => {
         if (command.id === "copy") return { ...command, hotkey: "⌘⌥Y" };
