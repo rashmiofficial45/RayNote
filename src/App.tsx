@@ -1423,7 +1423,10 @@ function App() {
           noteCache.updateContent(id, content, title);
         }
 
-        const newUpdatedAt = await updateNote(id, title, content, cachedNote?.baseUpdatedAt || currentSummary?.updated_at, journal);
+        const revision = cachedNote?.baseUpdatedAt || currentSummary?.updated_at;
+        const newUpdatedAt = journal
+          ? await updateNote(id, title, content, revision, true)
+          : await updateNote(id, title, content, revision);
 
         const preview = previewHint ?? getPreviewText(content);
 
