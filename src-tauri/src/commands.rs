@@ -810,6 +810,18 @@ pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> R
     let ready = app.state::<crate::SettingsWindowReady>();
     let updates_requested = section.as_deref() == Some("updates");
     if let Some(win) = app.get_webview_window("settings") {
+        #[cfg(target_os = "macos")]
+        if ready.closed.swap(false, Ordering::AcqRel) {
+            // WebKit may suspend a hidden view. Stage without showing the
+            // previous session, then wait for the fresh pane to commit.
+            crate::stage_window_for_render(&win);
+            if let Err(error) = settings_session(&win, true, updates_requested) {
+                ready.closed.store(true, Ordering::Release);
+                let _ = win.hide();
+                return Err(error);
+            }
+            return Ok(());
+        }
         if updates_requested {
             ready.updates_requested.store(true, Ordering::Release);
         }
@@ -823,6 +835,8 @@ pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> R
 
     ready.ready.store(false, Ordering::Release);
     ready.updates_requested.store(false, Ordering::Release);
+    #[cfg(target_os = "macos")]
+    ready.closed.store(false, Ordering::Release);
     let route = if updates_requested {
         "index.html?window=settings&section=updates"
     } else {
@@ -870,10 +884,18 @@ pub fn open_settings_window(app: tauri::AppHandle, section: Option<String>) -> R
         // The listener belongs to this window and is dropped on destruction.
         // Resolve the live window on focus changes without retaining its webview.
         settings_window.on_window_event(move |event| {
-            if let tauri::WindowEvent::Focused(_) = event {
-                if let Some(window) = app.get_webview_window("settings") {
-                    order_settings_window(&window, false);
+            match event {
+                tauri::WindowEvent::Focused(_) => {
+                    if let Some(window) = app.get_webview_window("settings") {
+                        order_settings_window(&window, false);
+                    }
                 }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if close_settings_window(app.clone()).is_ok() {
+                        api.prevent_close();
+                    }
+                }
+                _ => {}
             }
         });
         crate::install_window_glass(&settings_window, crate::WindowGlass::Settings);
@@ -954,6 +976,40 @@ pub(crate) fn show_settings_window(settings_window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn should_restore_note_focus(
+    settings_was_key: bool,
+    app_active: bool,
+    panel_visible: bool,
+    panel_minimized: bool,
+) -> bool {
+    settings_was_key && app_active && panel_visible && !panel_minimized
+}
+
+#[cfg(target_os = "macos")]
+fn restore_note_focus_after_settings(settings: &tauri::WebviewWindow, was_key: bool) {
+    use objc2_app_kit::NSApplication;
+    use tauri::Manager;
+    use tauri_nspanel::objc2_foundation::MainThreadMarker;
+
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(panel) = settings.get_webview_window("main") else {
+        return;
+    };
+    if should_restore_note_focus(
+        was_key,
+        NSApplication::sharedApplication(main).isActive(),
+        panel.is_visible().unwrap_or(false),
+        panel.is_minimized().unwrap_or(true),
+    ) {
+        // A focused DOM editor can still lack the AppKit key window. Restore
+        // both synchronously while the panel is known to be visible.
+        crate::show_and_focus_main_panel_inner(settings.app_handle());
+    }
+}
+
 #[tauri::command]
 pub fn set_always_on_top(app: tauri::AppHandle, always_on_top: bool) -> Result<(), String> {
     use tauri::Manager;
@@ -1006,11 +1062,39 @@ pub fn set_always_on_top(app: tauri::AppHandle, always_on_top: bool) -> Result<(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn settings_session(win: &tauri::WebviewWindow, open: bool, updates: bool) -> Result<(), String> {
+    use tauri::Emitter;
+    win.emit_to("settings", "settings-session", serde_json::json!({ "open": open, "updates": updates }))
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub fn close_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(win) = app.get_webview_window("settings") {
-        let _ = win.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            use std::sync::atomic::Ordering;
+            let state = app.state::<crate::SettingsWindowReady>();
+            if state.closed.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let was_key = win.is_focused().unwrap_or(false);
+            if win.is_fullscreen().unwrap_or(false) {
+                win.set_fullscreen(false).map_err(|err| err.to_string())?;
+            }
+            // Keep one native window. Creating a fresh WKWebView per visit
+            // retains a new pair of Wry scheme handlers and a Tao window.
+            win.hide().map_err(|err| err.to_string())?;
+            state.closed.store(true, Ordering::Release);
+            state.ready.store(false, Ordering::Release);
+            state.updates_requested.store(false, Ordering::Release);
+            restore_note_focus_after_settings(&win, was_key);
+            settings_session(&win, false, false)?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        win.destroy().map_err(|err| err.to_string())?;
     }
     Ok(())
 }

@@ -11,6 +11,16 @@ fn settings_matches_the_visible_floating_note_only_while_focused() {
     assert_eq!(settings_level(true, true, false), NSNormalWindowLevel);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn settings_close_only_returns_focus_to_a_visible_note_in_the_active_app() {
+    assert!(should_restore_note_focus(true, true, true, false));
+    assert!(!should_restore_note_focus(false, true, true, false));
+    assert!(!should_restore_note_focus(true, false, true, false));
+    assert!(!should_restore_note_focus(true, true, false, false));
+    assert!(!should_restore_note_focus(true, true, true, true));
+}
+
 fn exported_markdown(content: &str) -> String {
     let dir = std::env::temp_dir().join(format!("raynote_export_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();

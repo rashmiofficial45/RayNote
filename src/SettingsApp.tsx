@@ -44,6 +44,8 @@ import {
   setStoredFont,
   getStoredTextOpacity,
   setStoredTextOpacity,
+  applyGlassClarity,
+  getStoredGlassClarity,
   initTheme,
 } from "./lib/theme";
 import {
@@ -130,10 +132,40 @@ const ALIAS_ID_MAP: Record<string, string> = {
   quit: "quit-app",
 };
 
+interface SettingsSession {
+  open: boolean;
+  updates: boolean;
+}
+
 export default function SettingsApp() {
-  const [updateNavigation, setUpdateNavigation] = useState(() =>
-    new URLSearchParams(window.location.search).get("section") === "updates" ? 1 : 0,
-  );
+  const [session, setSession] = useState(() => ({
+    open: true,
+    updates: new URLSearchParams(window.location.search).get("section") === "updates",
+    id: 0,
+  }));
+
+  // Explicit close disposes the pane and its subscriptions. Minimize leaves
+  // them mounted. A new key also handles close and reopen in one React batch.
+  React.useLayoutEffect(() => {
+    let disposed = false;
+    const subscription = listen<SettingsSession>("settings-session", ({ payload }) => {
+      if (disposed) return;
+      if (payload.open) applyGlassClarity(getStoredGlassClarity());
+      setSession(previous => ({ ...payload, id: previous.id + 1 }));
+    }, { target: "settings" }).catch(error => {
+      console.error("Could not listen for Settings sessions:", error);
+    });
+    return () => {
+      disposed = true;
+      void subscription.then(stop => stop?.()).catch(() => {});
+    };
+  }, []);
+
+  return session.open ? <SettingsContent key={session.id} updates={session.updates} /> : null;
+}
+
+function SettingsContent({ updates }: { updates: boolean }) {
+  const [updateNavigation, setUpdateNavigation] = useState(updates ? 1 : 0);
   // Restore most recently viewed pane (Apple standard)
   const [activePane, setActivePane] = useState<SettingsPane>(() => {
     if (updateNavigation) return "about";

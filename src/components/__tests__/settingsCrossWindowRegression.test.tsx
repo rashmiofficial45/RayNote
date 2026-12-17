@@ -34,6 +34,50 @@ async function drawToolbar() {
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="Appearance"]')!.click());
 }
 describe('Cross-window preference controls', () => {
+  it('disposes Storage subscriptions and deletion consent on close, including a batched reopen', async () => {
+    localStorage.setItem('notefast_settings_active_pane', 'storage');
+    const load = vi.spyOn(db, 'getStorageStats').mockResolvedValue({
+      notes_count: 2, size_bytes: 1024, db_path: '/tmp/disposable.db',
+    });
+    await act(async () => root.render(<SettingsApp />));
+    const [event, listener, options] = vi.mocked(listen).mock.calls.find(([name]) => name === 'settings-session')!;
+    expect(options?.target).toBe('settings');
+    const session = (open: boolean, updates = false) => listener({ event, id: 1, payload: { open, updates } });
+    const authorize = async () => {
+      await act(async () => host.querySelector<HTMLButtonElement>('.settings-danger-btn')!.click());
+      await act(async () => host.querySelector<HTMLInputElement>('.settings-danger-checkbox input')!.click());
+      expect(host.querySelector<HTMLButtonElement>('.danger-confirm')!.disabled).toBe(false);
+    };
+    await authorize();
+    await act(async () => session(false));
+    expect(host.childElementCount).toBe(0);
+    load.mockClear();
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(load).not.toHaveBeenCalled();
+    await act(async () => session(true));
+    expect(load).toHaveBeenCalledOnce();
+    expect(host.querySelector('.danger-confirm')).toBeNull();
+    await authorize();
+    await act(async () => { session(false); session(true); });
+    expect(host.querySelector('.danger-confirm')).toBeNull();
+    expect(host.querySelector('.settings-danger-btn')).toBeTruthy();
+    expect(vi.mocked(listen).mock.calls.filter(([name]) => name === event)).toHaveLength(1);
+  });
+
+  it('reopens the requested pane with current glass values and no stale update route', async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const [event, listener] = vi.mocked(listen).mock.calls.find(([name]) => name === 'settings-session')!;
+    const session = (open: boolean, updates = false) => listener({ event, id: 1, payload: { open, updates } });
+    await act(async () => { session(false); session(true, true); });
+    expect(host.querySelector('#software-updates')).toBeTruthy();
+    await act(async () => session(false));
+    localStorage.setItem('notefast_settings_active_pane', 'general');
+    localStorage.setItem('raynote_glass_clarity', '87');
+    await act(async () => session(true));
+    expect(host.querySelector('#software-updates')).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('.glass-clarity-slider')?.value).toBe('87');
+  });
+
   it('rejects re-enabling a shortcut claimed by another enabled command', async () => {
     localStorage.setItem('notefast_settings_active_pane', 'commands');
     localStorage.setItem('notefast_commands_config', JSON.stringify([

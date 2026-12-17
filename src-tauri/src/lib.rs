@@ -22,6 +22,8 @@ struct MainWindowReady(AtomicBool);
 struct SettingsWindowReady {
     ready: AtomicBool,
     updates_requested: AtomicBool,
+    #[cfg(target_os = "macos")]
+    closed: AtomicBool,
 }
 
 #[cfg(target_os = "macos")]
@@ -571,6 +573,10 @@ fn reveal_ready_window(window: tauri::WebviewWindow) {
         }
         "settings" => {
             let settings = window.state::<SettingsWindowReady>();
+            #[cfg(target_os = "macos")]
+            if settings.closed.load(Ordering::Acquire) {
+                return;
+            }
             if !settings.ready.swap(true, Ordering::AcqRel) {
                 commands::show_requested_software_updates(&window);
                 commands::show_settings_window(&window);
