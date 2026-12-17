@@ -120,35 +120,27 @@ pub fn damerau_levenshtein(s1: &str, s2: &str) -> usize {
         chars2[j] = c;
     }
 
-    let mut d = [[0usize; 49]; 49];
-
-    for (i, row) in d.iter_mut().enumerate().take(len1 + 1) {
-        row[0] = i;
+    // Adjacent transposition depends on just two preceding rows. Maximum
+    // distance is 48, so three byte rows replace the 19 KiB usize matrix.
+    let mut older = &mut [0u8; 49];
+    let mut prev = &mut [0u8; 49];
+    let mut next = &mut [0u8; 49];
+    for (j, cell) in prev.iter_mut().enumerate().take(len2 + 1) {
+        *cell = j as u8;
     }
-    for (j, item) in d[0].iter_mut().enumerate().take(len2 + 1) {
-        *item = j;
-    }
-
     for i in 1..=len1 {
+        next[0] = i as u8;
         for j in 1..=len2 {
-            let cost = if chars1[i - 1] == chars2[j - 1] { 0 } else { 1 };
-
-            d[i][j] = (d[i - 1][j] + 1) // deletion
-                .min(d[i][j - 1] + 1) // insertion
-                .min(d[i - 1][j - 1] + cost); // substitution
-
-            // Transposition
-            if i > 1
-                && j > 1
-                && chars1[i - 1] == chars2[j - 2]
-                && chars1[i - 2] == chars2[j - 1]
-            {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            let cost = u8::from(chars1[i - 1] != chars2[j - 1]);
+            let mut best = (prev[j] + 1).min(next[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && chars1[i - 1] == chars2[j - 2] && chars1[i - 2] == chars2[j - 1] {
+                best = best.min(older[j - 2] + 1);
             }
+            next[j] = best;
         }
+        (older, prev, next) = (prev, next, older);
     }
-
-    d[len1][len2]
+    usize::from(prev[len2])
 }
 
 /// Computes normalized similarity between 0.0 and 1.0.
@@ -265,7 +257,11 @@ pub fn score_title_fuzzy(
                 break;
             }
             let title_len = t_tok.chars().count();
-            if query_len.abs_diff(title_len) > 2 || query_len.max(title_len) > 48 {
+            let diff = query_len.abs_diff(title_len);
+            let longest = query_len.max(title_len);
+            // Distance is at least the length difference. Skip only if neither
+            // acceptance rule can succeed. Keep the exact similarity of matches.
+            if diff > 2 || longest > 48 || (diff > max_allowed_dist && diff * 5 > longest) {
                 continue;
             }
             let dist = damerau_levenshtein(q_tok, t_tok);
@@ -799,4 +795,56 @@ mod tests {
         }
     }
 
+}
+
+#[test]
+fn rolling_distance_matches_full_matrix_including_transpositions() {
+    fn reference(a: &str, b: &str) -> usize {
+        let a: Vec<_> = a.chars().collect();
+        let b: Vec<_> = b.chars().collect();
+        if a.is_empty() || b.is_empty() {
+            return a.len().max(b.len());
+        }
+        if a.len().abs_diff(b.len()) > 2 || a.len().max(b.len()) > 48 {
+            return 99;
+        }
+        let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+        for (i, row) in d.iter_mut().enumerate() {
+            row[0] = i;
+        }
+        for j in 1..=b.len() {
+            d[0][j] = j;
+        }
+        for i in 1..=a.len() {
+            for j in 1..=b.len() {
+                d[i][j] = (d[i - 1][j] + 1)
+                    .min(d[i][j - 1] + 1)
+                    .min(d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]));
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    d[i][j] = d[i][j].min(1 + d[i - 2][j - 2]);
+                }
+            }
+        }
+        d[a.len()][b.len()]
+    }
+    let values = [
+        "",
+        "a",
+        "ba",
+        "ab",
+        "abcd",
+        "å日b",
+        "åb日",
+        "design",
+        "desgin",
+        "🖊筆",
+        "筆🖊",
+        &"字".repeat(48),
+        &"字".repeat(49),
+    ];
+    for a in values {
+        for b in values {
+            assert_eq!(damerau_levenshtein(a, b), reference(a, b));
+        }
+    }
 }
