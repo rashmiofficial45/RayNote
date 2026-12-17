@@ -64,20 +64,18 @@ describe('Remaining App data-integrity and command regressions', () => {
 
   it('keeps the library locked until every requested deletion settles (B05)', async () => {
     await mount(); await palette();
-    vi.spyOn(db, 'getAllNotes').mockResolvedValue([summary('a'), summary('b')]);
-    const delayed = deferred<void>();
-    vi.mocked(db.deleteNote).mockImplementation(id => id === 'a' ? Promise.reject(new Error('disk error')) : delayed.promise);
+    const delayed = deferred<{ moved: string[]; failed: number }>();
+    vi.spyOn(db, 'moveLibraryToTrash').mockReturnValue(delayed.promise);
     let operation!: Promise<void>;
     await act(async () => { operation = state.palette.onPromptClearAllNotes(); });
     expect(host.querySelector('.app-shell')?.hasAttribute('inert')).toBe(true);
-    await act(async () => { delayed.resolve(); await operation; });
+    await act(async () => { delayed.resolve({ moved: ['b'], failed: 1 }); await operation; });
     expect(host.querySelector('.app-shell')?.hasAttribute('inert')).toBe(false);
   });
 
   it('discards a successfully deleted active note when another deletion fails (B05)', async () => {
     await mount(); await palette();
-    vi.spyOn(db, 'getAllNotes').mockResolvedValue([summary('a'), summary('b')]);
-    vi.mocked(db.deleteNote).mockImplementation(id => id === 'a' ? Promise.resolve() : Promise.reject(new Error('disk error')));
+    vi.spyOn(db, 'moveLibraryToTrash').mockResolvedValue({ moved: ['a'], failed: 1 });
     vi.mocked(db.getRecentNotes).mockResolvedValue([summary('b')]);
     await act(async () => { await state.palette.onPromptClearAllNotes(); });
     expect(state.editor.noteId).toBe('b');
@@ -184,8 +182,8 @@ describe('Remaining App data-integrity and command regressions', () => {
   it('does not navigate back to deleted IDs after Clear All (B32)', async () => {
     await mount();
     await act(async () => (window as any).__RAYNOTE_SELECT_NOTE__('b', summary('b')));
+    vi.spyOn(db, 'moveLibraryToTrash').mockResolvedValue({ moved: ['a', 'b'], failed: 0 });
     await palette();
-    vi.spyOn(db, 'getAllNotes').mockResolvedValue([summary('a'), summary('b')]);
     await act(async () => { await state.palette.onPromptClearAllNotes(); });
     await act(async () => state.palette.onGoBack());
     expect(state.editor.noteId).toBeNull();
@@ -352,16 +350,14 @@ describe('Remaining App data-integrity and command regressions', () => {
     expect(exportAll).toHaveBeenCalledOnce();
   });
 
-  it("bounds concurrent Trash calls and finishes the whole library", async () => {
+  it("uses one native command for the entire library and retires every committed ID", async () => {
     await mount(); await palette();
-    vi.spyOn(db, "getAllNotes").mockResolvedValue(Array.from({ length: 65 }, (_, i) => summary(String(i))));
-    let pending = 0, peak = 0;
-    vi.mocked(db.deleteNote).mockImplementation(async () => {
-      peak = Math.max(peak, ++pending);
-      await Promise.resolve(); --pending;
-    });
+    const moved = Array.from({ length: 65 }, (_, i) => String(i));
+    const action = vi.spyOn(db, "moveLibraryToTrash").mockResolvedValue({ moved, failed: 0 });
+    const discard = vi.spyOn(db, "discardEditorNote");
     await act(async () => state.palette.onPromptClearAllNotes());
-    expect(db.deleteNote).toHaveBeenCalledTimes(65);
-    expect(peak).toBeLessThanOrEqual(16);
+    expect(action).toHaveBeenCalledOnce();
+    expect(db.deleteNote).not.toHaveBeenCalled();
+    expect(discard.mock.calls.map(([id]) => id)).toEqual(moved);
   });
 });

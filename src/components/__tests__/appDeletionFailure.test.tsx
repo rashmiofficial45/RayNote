@@ -48,8 +48,7 @@ describe('Deletion reconciliation and successful recovery ownership', () => {
   });
 
   it('reconciles successful deletions even if another delete and the recents refresh both fail', async () => {
-    vi.spyOn(db, 'getAllNotes').mockResolvedValue([summary('a'), summary('b')]);
-    vi.spyOn(db, 'deleteNote').mockImplementation(id => id === 'a' ? Promise.resolve() : Promise.reject(new Error('Cannot delete b')));
+    vi.spyOn(db, 'moveLibraryToTrash').mockResolvedValue({ moved: ['a'], failed: 1 });
     window.confirm = vi.fn().mockReturnValue(true);
     await openPalette(); vi.mocked(db.getRecentNotes).mockRejectedValue(new Error('Read unavailable'));
     await act(async () => state.palette.onPromptClearAllNotes());
