@@ -93,6 +93,13 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
       const input = container.querySelector<HTMLInputElement>(selector + " input")!;
       expect(document.activeElement).toBe(input);
+      if (key === "f" && scenario === "caret") {
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "alp");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(editor.state.selection).toMatchObject({ from: 1, to: 4 });
+      }
       if (scenario === "submenu") {
         const appearance = Array.from(container.querySelectorAll<HTMLButtonElement>(".command-item"))
           .find(button => button.textContent?.includes("Appearance Mode"))!;
@@ -125,6 +132,16 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
       expect(editor.view.hasFocus()).toBe(restore);
       if (scenario === "other control") expect(document.activeElement).toBe(other);
       expect(editor.getText()).toBe("alpha");
+      if (key === "f" && scenario === "caret") {
+        // The window captures Escape before the Find input receives keydown.
+        act(() => { editor.commands.setTextSelection(6); });
+        press("f", true);
+        expect(container.querySelector<HTMLInputElement>(selector + " input")!.value).toBe("alp");
+        expect(editor.state.selection).toMatchObject({ from: 1, to: 4 });
+        press("Escape");
+        act(() => { editor.commands.insertContent("!"); });
+        expect(editor.getText()).toBe("alpha!");
+      }
       expect(invoke).not.toHaveBeenCalledWith("get_note", expect.objectContaining({ id: "bravo" }));
     }
   );

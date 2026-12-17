@@ -56,7 +56,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
     selectQueryOnOpen.current = effectiveQuery;
     // Find owns the active text range. Do not leave blocks selected behind
     // the match, where Delete or Cut would otherwise target whole paragraphs.
-    editor?.chain().clearBlockSelection().setSearchTerm(effectiveQuery).run();
+    editor?.chain().clearBlockSelection().setSearchTerm(effectiveQuery, { rememberSelection: true }).run();
   }, [isOpen, editor]);
 
   useLayoutEffect(() => {

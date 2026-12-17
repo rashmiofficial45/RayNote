@@ -33,6 +33,71 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
     vi.restoreAllMocks();
   });
 
+  function openFind() {
+    act(() => {
+      root.render(<FindBar isOpen={true} onClose={vi.fn()} editor={editor} />);
+    });
+    return container.querySelector<HTMLInputElement>(".find-bar-input")!;
+  }
+
+  function escape(input: HTMLInputElement) {
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+  }
+
+  it("restores a backward selection after navigating to another hit", () => {
+    editor.commands.setTextSelection({ from: 10, to: 5 });
+    const input = openFind();
+    act(() => { editor.commands.nextSearchResult(); });
+    expect(editor.state.selection.from).toBeGreaterThan(10);
+    escape(input);
+    expect(editor.state.selection).toMatchObject({ anchor: 10, head: 5 });
+  });
+
+  it("maps the original caret through Replace All and preserves separate typing and undo", () => {
+    const before = editor.getText();
+    editor.commands.setTextSelection(before.length + 1);
+    const input = openFind();
+    act(() => {
+      editor.commands.setSearchTerm("fox");
+      editor.commands.replaceAllResults("squirrel");
+    });
+    escape(input);
+    const after = before.replace(/fox/g, "squirrel");
+    act(() => { editor.commands.insertContent("!"); });
+    expect(editor.getText()).toBe(after + "!");
+    act(() => { editor.commands.undo(); });
+    expect(editor.getText()).toBe(after);
+    act(() => { editor.commands.undo(); });
+    expect(editor.getText()).toBe(before);
+  });
+
+  it("respects a user moving the caret while Find is open", () => {
+    editor.commands.setTextSelection(4);
+    const input = openFind();
+    act(() => {
+      editor.commands.setSearchTerm("fox");
+      editor.commands.setTextSelection(12);
+      editor.commands.nextSearchResult();
+    });
+    escape(input);
+    expect(editor.state.selection).toMatchObject({ from: 12, to: 12 });
+  });
+
+  it("does not restore an old range after swapping documents in place", () => {
+    editor.commands.setTextSelection({ from: 10, to: 5 });
+    const input = openFind();
+    act(() => {
+      editor.commands.setContent("<p>new</p>", { emitUpdate: false });
+      editor.commands.setTextSelection(2);
+      editor.commands.setSearchTerm("new");
+    });
+    escape(input);
+    act(() => { editor.commands.insertContent("!"); });
+    expect(editor.getText()).toBe("n!ew");
+  });
+
   it("renders nothing when isOpen is false", () => {
     act(() => {
       root.render(<FindBar isOpen={false} onClose={vi.fn()} editor={editor} />);

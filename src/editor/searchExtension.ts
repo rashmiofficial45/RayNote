@@ -1,5 +1,5 @@
 import { Extension, CommandProps } from "@tiptap/react";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type SelectionBookmark } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { Fragment, Node as ProseMirrorNode, type Slice } from "@tiptap/pm/model";
 import { ReplaceStep, StepMap } from "@tiptap/pm/transform";
@@ -9,7 +9,7 @@ import { isMermaidLanguage } from "./mermaidPreview";
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     search: {
-      setSearchTerm: (term: string) => ReturnType;
+      setSearchTerm: (term: string, options?: { rememberSelection: boolean }) => ReturnType;
       nextSearchResult: () => ReturnType;
       previousSearchResult: () => ReturnType;
       clearSearch: () => ReturnType;
@@ -28,6 +28,8 @@ export interface SearchStorage {
   searchTerm: string;
   currentIndex: number;
   results: SearchMatch[];
+  // A bookmark holds offsets, without retaining the document behind a Selection.
+  selectionBeforeFind: SelectionBookmark | null;
   // ProseMirror nodes are immutable. Discard the reference on the first edit.
   matchedDoc: ProseMirrorNode | null;
 }
@@ -48,6 +50,7 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       searchTerm: "",
       currentIndex: 0,
       results: [],
+      selectionBeforeFind: null,
       matchedDoc: null,
     };
   },
@@ -79,8 +82,9 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       return true;
     };
     return {
-      setSearchTerm: (term: string) => ({ tr, dispatch }: CommandProps) => {
+      setSearchTerm: (term: string, options) => ({ tr, dispatch }: CommandProps) => {
         if (dispatch) {
+          if (options?.rememberSelection) this.storage.selectionBeforeFind = tr.selection.getBookmark();
           this.storage.searchTerm = term;
           update(tr, findMatches(tr.doc, term), 0);
         }
@@ -90,6 +94,12 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       previousSearchResult: () => navigate(-1),
       clearSearch: () => ({ tr, dispatch }: CommandProps) => {
         if (dispatch) {
+          const bookmark = this.storage.selectionBeforeFind;
+          this.storage.selectionBeforeFind = null;
+          if (bookmark) {
+            const original = bookmark.map(tr.mapping).resolve(tr.doc);
+            if (!original.eq(tr.selection)) tr.setSelection(original).scrollIntoView();
+          }
           this.storage.searchTerm = "";
           update(tr, [], 0);
         }
@@ -148,13 +158,21 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
             return DecorationSet.empty;
           },
           apply(tr, oldSet, _oldState, newState) {
-            const { searchTerm, currentIndex } = extension.storage;
+            const { searchTerm, currentIndex, selectionBeforeFind } = extension.storage;
+            const meta = tr.getMeta(searchPluginKey);
+            if (selectionBeforeFind) {
+              // Follow explicit editor selections and in-place note swaps. Find's
+              // own navigation is temporary, but its replacements shift offsets.
+              if (!meta?.update && (tr.selectionSet || tr.getMeta("preventUpdate") !== undefined)) {
+                extension.storage.selectionBeforeFind = tr.selection.getBookmark();
+              } else if (tr.docChanged) {
+                extension.storage.selectionBeforeFind = selectionBeforeFind.map(tr.mapping);
+              }
+            }
             // Inactive search: return DecorationSet.empty in O(1)
             if (!searchTerm || !searchTerm.trim()) {
               return DecorationSet.empty;
             }
-
-            const meta = tr.getMeta(searchPluginKey);
 
             // Map the old decorations until the debounced rescan.
             if (tr.docChanged && !meta?.update) {
