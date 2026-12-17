@@ -19,6 +19,7 @@ export function WebBrowserSetting() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const open = menuPosition !== null;
+  const refreshOnOpen = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -39,24 +40,23 @@ export function WebBrowserSetting() {
       }
     }
 
+    refreshOnOpen.current = refresh;
     void refresh();
     window.addEventListener("focus", refresh);
-    const interval = window.setInterval(() => {
-      if (document.hasFocus()) void refresh();
-    }, 5000);
     return () => {
       active = false;
+      refreshOnOpen.current = null;
       window.removeEventListener("focus", refresh);
-      window.clearInterval(interval);
     };
   }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
     const menu = menuRef.current;
-    const selected = menu?.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)');
-    (selected ?? menu?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
-  }, [open]);
+    if (!menu || menu.contains(document.activeElement)) return;
+    const selected = menu.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)');
+    (selected ?? menu.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
+  }, [open, browsers]);
 
   useEffect(() => {
     if (!open) return;
@@ -117,6 +117,7 @@ export function WebBrowserSetting() {
             disabled={!browsers && !loadError}
             onClick={(event) => {
               if (open) return setMenuPosition(null);
+              refreshOnOpen.current?.();
               const bounds = event.currentTarget.getBoundingClientRect();
               const width = Math.min(Math.max(228, bounds.width), window.innerWidth - 16);
               const below = window.innerHeight - bounds.bottom - 14;
