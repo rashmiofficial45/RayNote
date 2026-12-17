@@ -105,8 +105,8 @@ export function useLinkWindow({ items, command }: InternalNoteListProps) {
   const ensureRow = (row: number, direction = 0) => {
     const meta = pages.get(items);
     if (!meta || total <= PAGE_SIZE) return;
-    const nearStart = direction <= 0 && offset > 0 && row < offset + PREFETCH;
-    const nearEnd = direction >= 0 && end < total && row >= end - PREFETCH;
+    const nearStart = row < offset || (direction <= 0 && offset > 0 && row < offset + PREFETCH);
+    const nearEnd = row >= end || (direction >= 0 && end < total && row >= end - PREFETCH);
     if (!nearStart && !nearEnd) {
       if (pending.current && (row < pending.current.offset || row >= pending.current.offset + PAGE_SIZE)) {
         pending.current = null;
@@ -115,7 +115,8 @@ export function useLinkWindow({ items, command }: InternalNoteListProps) {
     }
     const target = Math.min(total - PAGE_SIZE, Math.max(0, Math.round((row - OVERLAP) / OVERLAP) * OVERLAP));
     if (pending.current?.offset === target || target === offset) return;
-    const request = pending.current = { offset: target };
+    const request = { offset: target };
+    pending.current = request;
     void loadPage(meta.query, target).then(async result => {
       if (pending.current !== request) return;
       let start = target;

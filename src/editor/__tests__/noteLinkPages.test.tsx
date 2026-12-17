@@ -4,11 +4,12 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { STORAGE_KEYS } from "../../lib/storage";
+import { getAllNotes } from "../../lib/db";
 import { InternalNoteLink, InternalNoteList, type InternalNoteListRef } from "../InternalNoteLink";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../lib/db", () => ({ getAllNotes: vi.fn().mockRejectedValue(new Error("offline")) }));
+vi.mock("../../lib/db", () => ({ getAllNotes: vi.fn() }));
 
 const first = (query = "") => InternalNoteLink.options.suggestion.items!({
   query, editor: null as any, signal: new AbortController().signal,
@@ -109,7 +110,9 @@ describe("paged note links", () => {
       { id: "other", title: "Other", preview: "Not relevant" },
     ]));
     vi.mocked(invoke).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(getAllNotes).mockRejectedValueOnce(new Error("offline"));
     expect(await first("zanzi")).toEqual([expect.objectContaining({ id: "old" })]);
+    expect(getAllNotes).toHaveBeenCalledWith(30);
   });
 
   it("discards delayed pages and queued Enter after the query changes", async () => {
