@@ -115,7 +115,7 @@ interface EditorProps {
   noteTitle?: string;
   onSetTitle?: (title: string) => void;
   onReadOnlyNoteChange?: (noteId: string | null) => void;
-  onUpdate: (id: string, content: string, titleHint?: string, previewHint?: string) => Promise<string | void> | string | void;
+  onUpdate: (id: string, content: string, titleHint?: string, previewHint?: string, journal?: boolean) => Promise<string | void> | string | void;
   onRecoverOrphan?: (content: string, sourceId?: string) => void | Promise<void> | any;
   onDocumentLoaded?: (summary: NoteSummary) => void;
   onSwitchFailed?: (failedId: string, error: unknown) => void;
@@ -369,7 +369,7 @@ export function Editor({
     }
 
     const currentDoc = currentEditor.state?.doc;
-    if (currentDoc && lastSavedDocRef.current && (lastSavedDocRef.current === currentDoc || lastSavedDocRef.current.eq(currentDoc))) {
+    if (!lastSaveErrorRef.current && currentDoc && lastSavedDocRef.current && (lastSavedDocRef.current === currentDoc || lastSavedDocRef.current.eq(currentDoc))) {
       isDirtyRef.current = false;
       return Promise.resolve();
     }
@@ -413,11 +413,13 @@ export function Editor({
 
     // Update in-memory LRU cache immediately
     noteCache.updateContent(currentId, strContent, title, installedRevisionRef.current);
-    noteCache.persistActiveToLocalStorage(currentId, strContent, noteCache.peek(currentId)?.baseUpdatedAt, true);
+    const protectedLocally = noteCache.persistActiveToLocalStorage(currentId, strContent, noteCache.peek(currentId)?.baseUpdatedAt, true);
 
     const runCycle = async (): Promise<void> => {
       try {
-        const saveRes = await onUpdateRef.current(currentId, strContent, extractedTitle, preview);
+        const saveRes = protectedLocally
+          ? await onUpdateRef.current(currentId, strContent, extractedTitle, preview)
+          : await onUpdateRef.current(currentId, strContent, extractedTitle, preview, true);
         consecutiveSaveFailuresRef.current = 0; // Reset counter on success
         isHalfOpenAttemptRef.current = false;
         if (halfOpenRetryTimerRef.current) {
@@ -446,22 +448,24 @@ export function Editor({
         consecutiveSaveFailuresRef.current += 1;
         lastSaveErrorRef.current = err;
         console.error("Failed to save editor content to DB:", err);
-        if (consecutiveSaveFailuresRef.current >= 5) {
-          saveStatusStore.setBlocked(true, currentId, String((err as any)?.message || err || "Save failed"));
-
-          // Half-open retry schedule: 1 attempt after backoff (start 10s, double each failure, cap 60s)
-          if (halfOpenRetryTimerRef.current) {
-            clearTimeout(halfOpenRetryTimerRef.current);
-          }
-          const exponent = Math.max(0, consecutiveSaveFailuresRef.current - 5);
-          const backoffDelay = Math.min(60000, 10000 * Math.pow(2, exponent));
+        const message = String((err as any)?.message || err || "Save failed");
+        const attempts = consecutiveSaveFailuresRef.current;
+        if (attempts >= 5 || message.includes("DRAFT_AND_SAVE_FAILED")) {
+          saveStatusStore.setBlocked(true, currentId, message);
+        }
+        // A single transient failure must recover even if typing stops. The
+        // explicit switch and exit flushes still see and report dirty state.
+        if (halfOpenRetryTimerRef.current) clearTimeout(halfOpenRetryTimerRef.current);
+        if (!/NOTE_REVISION_CONFLICT|NOTE_NOT_FOUND|Query returned no rows/.test(message)
+            && currentNoteIdRef.current === currentId && !currentEditor.isDestroyed) {
+          const delay = Math.min(60_000, 750 * 2 ** Math.min(attempts - 1, 7));
           halfOpenRetryTimerRef.current = setTimeout(() => {
             halfOpenRetryTimerRef.current = null;
-            if (consecutiveSaveFailuresRef.current >= 5 && currentNoteIdRef.current === currentId) {
-              isHalfOpenAttemptRef.current = true;
-              saveNow();
-            }
-          }, backoffDelay);
+            if (currentNoteIdRef.current !== currentId || currentEditor.isDestroyed ||
+                !isDirtyRef.current || !consecutiveSaveFailuresRef.current) return;
+            isHalfOpenAttemptRef.current = consecutiveSaveFailuresRef.current >= 5;
+            void saveNow();
+          }, delay);
         }
         if (currentNoteIdRef.current === currentId) {
           isDirtyRef.current = true;
@@ -517,7 +521,7 @@ export function Editor({
         onSetTitleRef.current?.(docTitle);
       }
 
-      if (currentDoc && lastSavedDocRef.current && lastSavedDocRef.current.eq(currentDoc)) {
+      if (!isSavingRef.current && !lastSaveErrorRef.current && currentDoc && lastSavedDocRef.current && lastSavedDocRef.current.eq(currentDoc)) {
         // Structural comparison: transaction did not alter document content (e.g. table normalization, trailing node, selection change)
         isDirtyRef.current = false;
         return;

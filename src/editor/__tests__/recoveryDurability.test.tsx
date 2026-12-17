@@ -136,3 +136,40 @@ describe('Recovery durability and document ownership', () => {
     expect(editor.getText()).toContain('+ newer typing');
   });
 });
+
+describe('Retry and recovery journal', () => {
+  async function open(update: () => Promise<string>) {
+    noteCache.set('a', doc('Original'), version, 'Original');
+    vi.mocked(invoke).mockResolvedValue({ id: 'a', content: doc('Original'), updated_at: version });
+    await act(async () => root.render(<Editor noteId="a" onUpdate={update} onEditorReady={e => { editor = e; }} />));
+    act(() => editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' edited'));
+  }
+  it('retries a single failed save while idle and retires the dirty draft only after success', async () => {
+    const update = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue('v2');
+    await open(update);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(readActiveNoteSnapshot()?.unsaved).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(readActiveNoteSnapshot()).toMatchObject({ unsaved: false, baseUpdatedAt: 'v2' });
+    expect(readActiveNoteSnapshot()?.content).toContain('edited');
+  });
+  it('retries the live document and preserves undo after a failed save', async () => {
+    const update = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue('v2');
+    await open(update);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    act(() => editor.commands.undo());
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[1][1]).not.toContain('edited');
+    expect(readActiveNoteSnapshot()?.unsaved).toBe(false);
+  });
+  it('requests native staging on quota failure and never retries an unresolved revision blindly', async () => {
+    const update = vi.fn().mockRejectedValue(new Error('NOTE_REVISION_CONFLICT'));
+    await open(update);
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new DOMException('Quota','QuotaExceededError'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][4]).toBe(true);
+  });
+});

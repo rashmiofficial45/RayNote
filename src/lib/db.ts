@@ -149,7 +149,15 @@ export function registerEditorDiscard(discardFn: ((id: string) => void) | null):
   activeEditorDiscard = discardFn;
 }
 
+const pendingJournals = new Set<string>();
+
 export function discardEditorNote(id: string): void {
+  // Only a deliberate discard or a completed recovery handoff retires the
+  // failed source. Serialize cleanup with all writes, including reuse of its ID.
+  if (pendingJournals.delete(id)) {
+    saveQueue = saveQueue.then(() => invoke("discard_recovery_draft", { id }))
+      .catch(error => console.error("Could not retire recovery draft", error));
+  }
   activeEditorDiscard?.(id);
 }
 
@@ -176,11 +184,19 @@ export function updateNote(
   id: string,
   title: string,
   content: string,
-  expectedUpdatedAt?: string
+  expectedUpdatedAt?: string,
+  journal = content.length > 256 * 1024
 ): Promise<string> {
   const task = saveQueue
     .catch(() => {})
-    .then(() => invoke<string>("update_note", { id, title, content, ...(expectedUpdatedAt && { expectedUpdatedAt }) }));
+    .then(async () => {
+      if (journal) pendingJournals.add(id);
+      const revision = await invoke<string>("update_note", {
+        id, title, content, ...(expectedUpdatedAt && { expectedUpdatedAt }), ...(journal && { journal }),
+      });
+      pendingJournals.delete(id);
+      return revision;
+    });
   saveQueue = task.catch(() => {});
   return task;
 }

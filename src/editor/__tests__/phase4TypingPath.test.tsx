@@ -36,6 +36,8 @@ describe("Phase 4: Typing Path Optimizations & Format Menu State", () => {
   let editor: TipTapEditor;
 
   beforeEach(() => {
+    localStorage.clear();
+    noteCache.clear();
     titleStore.reset();
     container = document.createElement("div");
     document.body.appendChild(container);

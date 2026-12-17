@@ -275,15 +275,22 @@ pub async fn update_note(
     title: String,
     content: String,
     expected_updated_at: Option<String>,
+    journal: Option<bool>,
 ) -> Result<String, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        db.update_note_if_current(&id, &title, &content, expected_updated_at.as_deref())
-            .map_err(map_update_note_error)?
+        db.save_editor_note(&id, &title, &content, expected_updated_at.as_deref(), journal.unwrap_or_default())?
             .ok_or_else(|| "NOTE_REVISION_CONFLICT".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn discard_recovery_draft(db: State<'_, Arc<Database>>, id: String) -> Result<(), String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.discard_draft(&id).map_err(|e| e.to_string()))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

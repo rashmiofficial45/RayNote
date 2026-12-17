@@ -9,6 +9,7 @@
 //! - In-Place Metadata Cache: Thread-safe RwLock<Option<Arc<Vec<NoteSummary>>>> updated in-place
 //!   on note mutations with precomputed lowercase titles, eliminating heap re-allocations on reads.
 
+mod drafts;
 pub(crate) mod recovery;
 use rusqlite::{Connection, Result, params, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,7 @@ pub struct Note {
 /// with an in-memory metadata cache for sub-millisecond search and switcher performance.
 pub struct Database {
     db_path: PathBuf,
+    draft_lock: Mutex<()>,
     pub writer: Mutex<Connection>,
     pub reader: Mutex<Connection>,
     meta_cache: RwLock<Option<Arc<Vec<NoteSummary>>>>,
@@ -419,14 +421,17 @@ impl Database {
         let _ = reader.pragma_update(None, "cache_size", -256);
 
         recovery::mark_opened(&app_dir)?;
-        Ok(Database {
+        let db = Database {
             db_path,
+            draft_lock: Mutex::new(()),
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
             meta_cache: RwLock::new(None),
             search_index_checked: AtomicBool::new(false),
             cache_gen: std::sync::atomic::AtomicU64::new(0),
-        })
+        };
+        db.replay_drafts()?;
+        Ok(db)
     }
 
     // Ordinary note reads don't need FTS. Check it before the first body

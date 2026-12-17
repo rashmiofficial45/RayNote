@@ -1416,7 +1416,7 @@ function App() {
    * - Computes plain-text preview snippet and updates the note list summary for `id`.
    */
   const handleUpdateNote = useCallback(
-    async (id: string, content: string, titleHint?: string, previewHint?: string) => {
+    async (id: string, content: string, titleHint?: string, previewHint?: string, journal?: boolean) => {
       if (!id) return;
       try {
         const currentSummary = notes.find((n) => n.id === id);
@@ -1432,7 +1432,7 @@ function App() {
           noteCache.updateContent(id, content, title);
         }
 
-        const newUpdatedAt = await updateNote(id, title, content, cachedNote?.baseUpdatedAt || currentSummary?.updated_at);
+        const newUpdatedAt = await updateNote(id, title, content, cachedNote?.baseUpdatedAt || currentSummary?.updated_at, journal);
 
         const preview = previewHint ?? getPreviewText(content);
 

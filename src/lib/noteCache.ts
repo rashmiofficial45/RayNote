@@ -65,15 +65,18 @@ export class NoteLRUCache {
     content: string,
     baseUpdatedAt?: string,
     unsaved = false
-  ): void {
+  ): boolean {
     // A target selection must never replace the outgoing document's pending recovery.
     const previous = readActiveNoteSnapshot();
-    if (previous?.unsaved && previous.id !== id) return;
+    if (previous?.unsaved && previous.id !== id) return false;
+    // Leave large documents to the native crash journal. Web Storage serializes
+    // synchronously and quota failure would leave an older snapshot in place.
+    if (unsaved && content.length > 256 * 1024) return false;
     if (unsaved || (content && content.length <= FAST_BOOT_CONTENT_LIMIT)) {
-      writeActiveNoteSnapshot({ id, content, baseUpdatedAt: baseUpdatedAt || "", unsaved });
+      return writeActiveNoteSnapshot({ id, content, baseUpdatedAt: baseUpdatedAt || "", unsaved });
     } else {
       clearActiveNoteSnapshot();
-      safeLocalStorageSetItem("notefast_active_note_id", id);
+      return safeLocalStorageSetItem("notefast_active_note_id", id);
     }
   }
 

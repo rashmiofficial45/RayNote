@@ -20,7 +20,7 @@ interface NoteEditorProps {
   noteTitle?: string;
   onSetTitle?: (title: string) => void;
   onReadOnlyNoteChange?: (noteId: string | null) => void;
-  onUpdate: (id: string, content: string, titleHint?: string, previewHint?: string) => Promise<string | void> | string | void;
+  onUpdate: (id: string, content: string, titleHint?: string, previewHint?: string, journal?: boolean) => Promise<string | void> | string | void;
   onRecoverOrphan?: (content: string) => void;
   onDocumentLoaded?: (summary: NoteSummary) => void;
   onSwitchFailed?: (failedId: string, error: unknown) => void;
