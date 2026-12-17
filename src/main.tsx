@@ -16,18 +16,18 @@ const isSettings =
 
 // Both windows share this entry. Import only the requested window so a
 // Settings webview never has to load TipTap, syntax grammars or the editor.
-const App = React.lazy(() => import("./App"));
-const SettingsApp = React.lazy(() => import("./SettingsApp"));
-const UpdatePreview = import.meta.env.DEV
-  ? React.lazy(() => import("./dev/UpdatePreview"))
-  : null;
 const isUpdatePreview = import.meta.env.DEV &&
   new URLSearchParams(window.location.search).get("preview") === "updates";
+const windowModule = import.meta.env.DEV && isUpdatePreview
+  ? import("./dev/UpdatePreview")
+  : isSettings ? import("./SettingsApp") : import("./App");
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <React.Suspense fallback={null}>
-      {isUpdatePreview && UpdatePreview ? <UpdatePreview /> : isSettings ? <SettingsApp /> : <App />}
-    </React.Suspense>
-  </React.StrictMode>
-);
+// Resolve the entry before the first render. A lazy root with an empty
+// Suspense fallback delays presentation even when the chunk is ready.
+void windowModule.then(({ default: WindowContent }) => {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <WindowContent />
+    </React.StrictMode>
+  );
+});
