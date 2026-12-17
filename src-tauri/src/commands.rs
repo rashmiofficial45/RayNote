@@ -276,10 +276,11 @@ pub async fn update_note(
     content: String,
     expected_updated_at: Option<String>,
     journal: Option<bool>,
+    media: Option<crate::database::MediaTransfer>,
 ) -> Result<String, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        db.save_editor_note(&id, &title, &content, expected_updated_at.as_deref(), journal.unwrap_or_default())?
+        db.save_editor_note(&id, &title, &content, expected_updated_at.as_deref(), journal.unwrap_or_default(), media)?
             .ok_or_else(|| "NOTE_REVISION_CONFLICT".to_string())
     })
     .await

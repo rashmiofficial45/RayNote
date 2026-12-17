@@ -8,6 +8,7 @@
  * - Full-Text Search (FTS): Supports high-performance searching across note titles and content.
  */
 
+import { imageTransfer, rememberImages, releaseImageSource } from "./imageTransfer";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -95,12 +96,18 @@ export async function getNote(
 ): Promise<Note | null> {
   // Capture immutable values before IPC. A save can mutate the cache entry
   // while the revision check is in flight.
-  if (!cached || cached.unsaved || !cached.baseUpdatedAt) return invoke<Note | null>("get_note", { id });
+  if (!cached || cached.unsaved || !cached.baseUpdatedAt) {
+    const note = await invoke<Note | null>("get_note", { id });
+    if (note?.content) rememberImages(id, note.updated_at, note.content);
+    return note;
+  }
   const { baseUpdatedAt: knownUpdatedAt, content } = cached;
   const row = await invoke<Note | null>("get_note", { id, knownUpdatedAt });
   if (row && row.updated_at === knownUpdatedAt && row.content === "") {
+    rememberImages(id, row.updated_at, content);
     return { ...row, content };
   }
+  if (row) rememberImages(id, row.updated_at, row.content);
   return row;
 }
 
@@ -162,6 +169,7 @@ export function discardEditorNote(id: string): void {
     saveQueue = saveQueue.then(() => invoke("discard_recovery_draft", { id }))
       .catch(error => console.error("Could not retire recovery draft", error));
   }
+  releaseImageSource(id);
   activeEditorDiscard?.(id);
 }
 
@@ -195,9 +203,16 @@ export function updateNote(
     .catch(() => {})
     .then(async () => {
       if (journal) pendingJournals.add(id);
-      const revision = await invoke<string>("update_note", {
-        id, title, content, ...(expectedUpdatedAt && { expectedUpdatedAt }), ...(journal && { journal }),
-      });
+      const packed = imageTransfer(id, expectedUpdatedAt, content);
+      const args = { id, title, ...(expectedUpdatedAt && { expectedUpdatedAt }), ...(journal && { journal }) };
+      let revision: string;
+      try {
+        revision = await invoke<string>("update_note", { ...args, ...(packed?.payload ?? { content }) });
+      } catch (err) {
+        if (!packed || String(err) !== "MEDIA_BASE_UNAVAILABLE") throw err;
+        revision = await invoke<string>("update_note", { ...args, content });
+      }
+      rememberImages(id, revision, content, packed?.positions);
       pendingJournals.delete(id);
       return revision;
     });

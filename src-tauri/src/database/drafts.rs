@@ -1,6 +1,9 @@
 //! Crash journal for documents that cannot use the WebKit recovery snapshot.
 //! Separate from SQLite so a busy or read-only database cannot block staging.
-use super::{Database, Note};
+use super::{
+    media::{expand, MediaTransfer, PackedImages},
+    Database, Note,
+};
 use rusqlite::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,6 +20,10 @@ struct Header {
     base: Option<String>,
     copy_id: String,
     length: usize,
+    #[serde(default)]
+    order: Vec<usize>,
+    #[serde(default)]
+    sizes: Vec<usize>,
 }
 
 fn failure(error: impl ToString) -> rusqlite::Error {
@@ -34,7 +41,14 @@ fn filename(id: &str) -> io::Result<String> {
     Ok(id.bytes().map(|b| format!("{b:02x}")).collect::<String>() + ".draft")
 }
 
-fn stage(dir: &Path, id: &str, title: &str, body: &str, base: Option<&str>) -> io::Result<()> {
+fn stage(
+    dir: &Path,
+    id: &str,
+    title: &str,
+    body: &str,
+    base: Option<&str>,
+    media: Option<&PackedImages>,
+) -> io::Result<()> {
     let path = dir.join(filename(id)?);
     fs::create_dir_all(dir)?;
     let token = Uuid::new_v4().to_string();
@@ -51,10 +65,19 @@ fn stage(dir: &Path, id: &str, title: &str, body: &str, base: Option<&str>) -> i
             base: base.map(str::to_owned),
             copy_id: token,
             length: body.len(),
+            order: media.map(|m| m.order.clone()).unwrap_or_default(),
+            sizes: media
+                .map(|m| m.images.iter().map(String::len).collect())
+                .unwrap_or_default(),
         })?;
         header.push(b'\n');
         file.write_all(&header)?;
         file.write_all(body.as_bytes())?;
+        if let Some(media) = media {
+            for image in &media.images {
+                file.write_all(image.as_bytes())?;
+            }
+        }
         file.sync_all()?;
         fs::rename(&temp, path)?;
         #[cfg(unix)]
@@ -91,17 +114,24 @@ impl Database {
         content: &str,
         base: Option<&str>,
         needs_journal: bool,
+        media: Option<MediaTransfer>,
     ) -> std::result::Result<Option<String>, String> {
         // One owner across staging, commit and cleanup. Never let an old completion
         // delete a newer record. Even if staging fails, try the primary store.
         let _guard = self.draft_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = self.drafts_dir();
-        let stage_error = if needs_journal {
-            stage(&dir, id, title, content, base).err()
+        let packed = media.map(|m| m.resolve(self, id, base)).transpose()?;
+        let expanded = if let Some(m) = &packed {
+            Some(expand(content, &m.images, &m.order).ok_or("MEDIA_BASE_UNAVAILABLE")?)
         } else {
             None
         };
-        match self.update_note_if_current(id, title, content, base) {
+        let dir = self.drafts_dir();
+        let stage_error = if needs_journal {
+            stage(&dir, id, title, content, base, packed.as_ref()).err()
+        } else {
+            None
+        };
+        match self.update_note_if_current(id, title, expanded.as_deref().unwrap_or(content), base) {
             Ok(Some(rev)) => {
                 if needs_journal || dir.exists() {
                     if let Err(e) = self.clear_draft(id) {
@@ -135,7 +165,27 @@ impl Database {
                 .split_once('\n')
                 .ok_or_else(|| failure("Incomplete draft"))?;
             let h: Header = serde_json::from_str(header).map_err(failure)?;
-            if path != dir.join(filename(&h.id).map_err(failure)?) || body.len() != h.length {
+            let (template, mut payload) = body
+                .split_at_checked(h.length)
+                .ok_or_else(|| failure("Truncated draft"))?;
+            let mut images = Vec::new();
+            for &length in &h.sizes {
+                let (image, rest) = payload
+                    .split_at_checked(length)
+                    .ok_or_else(|| failure("Truncated image"))?;
+                images.push(image);
+                payload = rest;
+            }
+            let expanded = if h.order.is_empty() {
+                None
+            } else {
+                Some(
+                    expand(template, &images, &h.order)
+                        .ok_or_else(|| failure("Invalid image references"))?,
+                )
+            };
+            let body = expanded.as_deref().unwrap_or(template);
+            if path != dir.join(filename(&h.id).map_err(failure)?) || !payload.is_empty() {
                 return Err(failure("Draft metadata mismatch"));
             }
             let current = self.get_note(&h.id)?;
@@ -203,6 +253,78 @@ mod tests {
     }
 
     #[test]
+    fn compact_draft_is_self_contained_when_the_base_disappears() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let db = seed(&dir);
+        let doc = photos();
+        let base = db.update_note("a", "Photo", &doc).unwrap();
+        let json = serde_json::from_str::<serde_json::Value>(&doc).unwrap();
+        let url = json["content"][0]["attrs"]["src"].as_str().unwrap();
+        let edited = doc.replace("latest edit", "recovered edit");
+        let template = edited.replace(url, "\0");
+        let manifest = || {
+            serde_json::from_value(serde_json::json!({
+                "images": [0], "order": [0, 0, 0, 0]
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            db.save_editor_note("a", "Photo", &template, Some("v1"), true, Some(manifest()))
+                .unwrap_err(),
+            "MEDIA_BASE_UNAVAILABLE"
+        );
+        assert!(!db.drafts_dir().exists());
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'busy'); END;"
+        ).unwrap();
+        assert!(db
+            .save_editor_note("a", "Photo", &template, Some(&base), true, Some(manifest()))
+            .unwrap_err()
+            .contains("busy"));
+        let path = db.drafts_dir().join(filename("a").unwrap());
+        assert!(fs::metadata(&path).unwrap().len() < doc.len() as u64 / 3);
+        db.delete_note("a").unwrap();
+        drop(db);
+        let db = Database::new(dir.clone()).unwrap();
+        let copy: String = db
+            .reader
+            .lock()
+            .unwrap()
+            .query_row("SELECT content FROM notes WHERE id != 'a'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(copy, edited);
+        assert_eq!(db.list_trashed_notes().unwrap().len(), 1);
+        assert!(!path.exists());
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unavailable_journal_still_tries_sqlite_and_reports_dual_failure() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let db = seed(&dir);
+        fs::write(db.drafts_dir(), "not a writable directory").unwrap();
+        let rev = db
+            .save_editor_note("a", "OK", "saved", Some("v1"), true, None)
+            .unwrap()
+            .unwrap();
+        db.writer
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only=true")
+            .unwrap();
+        assert!(db
+            .save_editor_note("a", "New", "unsaved", Some(&rev), true, None)
+            .unwrap_err()
+            .starts_with("DRAFT_AND_SAVE_FAILED"));
+        assert_eq!(db.get_note("a").unwrap().unwrap().content, "saved");
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restart_after_failed_image_save() {
         // Child exits without running destructors, with SQLite still open.
         const KEY: &str = "RAYNOTE_TEST_CHILD_UUID";
@@ -221,7 +343,7 @@ mod tests {
             let doc = photos();
             assert!(doc.len() > 6_000_000);
             assert!(db
-                .save_editor_note("a", "Photo", &doc, Some("v1"), true)
+                .save_editor_note("a", "Photo", &doc, Some("v1"), true, None)
                 .unwrap_err()
                 .contains("injected failure"));
             assert_eq!(db.get_note("a").unwrap().unwrap().content, "original");
@@ -261,7 +383,7 @@ mod tests {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let db = seed(&dir);
         let file = db.drafts_dir().join(filename("a").unwrap());
-        stage(&db.drafts_dir(), "a", "Local", "pending", Some("v1")).unwrap();
+        stage(&db.drafts_dir(), "a", "Local", "pending", Some("v1"), None).unwrap();
         let before = fs::read(&file).unwrap();
         db.update_note("a", "Remote", "newer").unwrap();
         drop(db);
@@ -284,11 +406,19 @@ mod tests {
     fn successful_retry_or_explicit_discard_retires_only_its_draft() {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let db = seed(&dir);
-        stage(&db.drafts_dir(), "a", "Local", "pending", Some("v1")).unwrap();
-        stage(&db.drafts_dir(), "b", "Local", "abandoned", Some("v1")).unwrap();
+        stage(&db.drafts_dir(), "a", "Local", "pending", Some("v1"), None).unwrap();
+        stage(
+            &db.drafts_dir(),
+            "b",
+            "Local",
+            "abandoned",
+            Some("v1"),
+            None,
+        )
+        .unwrap();
         db.discard_draft("b").unwrap();
         assert!(db.drafts_dir().join(filename("a").unwrap()).exists());
-        db.save_editor_note("a", "Local", "latest", Some("v1"), false)
+        db.save_editor_note("a", "Local", "latest", Some("v1"), false, None)
             .unwrap()
             .unwrap();
         assert_eq!(fs::read_dir(db.drafts_dir()).unwrap().count(), 0);

@@ -10,6 +10,8 @@
 //!   on note mutations with precomputed lowercase titles, eliminating heap re-allocations on reads.
 
 mod drafts;
+mod media;
+pub use media::MediaTransfer;
 mod trash;
 pub use trash::TrashOutcome;
 pub(crate) mod recovery;
