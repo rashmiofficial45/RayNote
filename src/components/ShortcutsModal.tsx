@@ -159,11 +159,8 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
         editShortcut(selected);
         return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
+      // App owns Escape. Closing here first can unmount the focused input
+      // before the app's capture listener restores the editor selection.
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
@@ -180,7 +177,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, count, onClose, editing, selected, editShortcut]);
+  }, [isOpen, count, editing, selected, editShortcut]);
 
   if (!isOpen) return null;
 
