@@ -153,11 +153,14 @@ pub fn damerau_levenshtein(s1: &str, s2: &str) -> usize {
 
 /// Computes normalized similarity between 0.0 and 1.0.
 pub fn token_similarity(s1: &str, s2: &str) -> f64 {
-    let max_len = s1.len().max(s2.len());
-    if max_len == 0 {
+    if s1 == s2 {
         return 1.0;
     }
     let dist = damerau_levenshtein(s1, s2);
+    if dist == 99 {
+        return 0.0;
+    }
+    let max_len = s1.chars().count().max(s2.chars().count());
     1.0 - (dist as f64 / max_len as f64)
 }
 
@@ -243,9 +246,10 @@ pub fn score_title_fuzzy(
     let mut matched_count = 0;
 
     for q_tok in query_tokens {
-        let max_allowed_dist = if q_tok.len() <= 3 {
+        let query_len = q_tok.chars().count();
+        let max_allowed_dist = if query_len <= 3 {
             0
-        } else if q_tok.len() <= 6 {
+        } else if query_len <= 6 {
             1
         } else {
             2
@@ -255,14 +259,20 @@ pub fn score_title_fuzzy(
         let mut min_dist = 99;
 
         for t_tok in norm_title.split_whitespace() {
-            if (q_tok.len() as isize - t_tok.len() as isize).abs() > 2 {
+            if q_tok == t_tok {
+                min_dist = 0;
+                best_word_sim = 1.0;
+                break;
+            }
+            let title_len = t_tok.chars().count();
+            if query_len.abs_diff(title_len) > 2 || query_len.max(title_len) > 48 {
                 continue;
             }
             let dist = damerau_levenshtein(q_tok, t_tok);
             if dist < min_dist {
                 min_dist = dist;
             }
-            let max_len = q_tok.len().max(t_tok.len());
+            let max_len = query_len.max(title_len);
             let sim = if max_len > 0 {
                 1.0 - (dist as f64 / max_len as f64)
             } else {
@@ -273,10 +283,11 @@ pub fn score_title_fuzzy(
             }
         }
 
-        if min_dist <= max_allowed_dist || best_word_sim >= 0.80 {
-            matched_count += 1;
-            total_sim += best_word_sim;
+        if min_dist > max_allowed_dist && best_word_sim < 0.80 {
+            return (0.0, "unmatched");
         }
+        matched_count += 1;
+        total_sim += best_word_sim;
     }
 
     if matched_count == query_tokens.len() {
@@ -364,9 +375,9 @@ pub fn score_document(
                 }
             }
             // Allow 1 typo for words of len 4-6, 2 typos for longer
-            let max_allowed_dist = if q_tok.len() <= 3 {
+            let max_allowed_dist = if q_tok.chars().count() <= 3 {
                 0
-            } else if q_tok.len() <= 6 {
+            } else if q_tok.chars().count() <= 6 {
                 1
             } else {
                 2

@@ -49,7 +49,11 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
   notes,
 }) => {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>(cachedRecentNotes);
+  // A pending query has no selectable rows. An empty array is a completed search.
+  const [rows, setResults] = useState<SearchResult[] | null>(cachedRecentNotes);
+  const results = rows ?? [];
+  const trimmed = query.trim();
+  const pendingEnter = useRef(false);
   const [searchError, setSearchError] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [commandsConfig, setCommandsConfig] = useState<CommandRow[]>(getStoredCommandsConfig);
@@ -71,6 +75,16 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
   const mousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const notesRef = useRef(notes);
   notesRef.current = notes;
+
+  function changeQuery(value: string) {
+    setQuery(value);
+    if (value.trim() === trimmed) return;
+    // Invalidate the old request immediately, including the debounce window.
+    requestIdRef.current++;
+    pendingEnter.current = false;
+    setSelectedIndex(0);
+    setResults(value.trim() ? null : cachedRecentNotes);
+  }
 
   // Synchronously update recent notes when notes prop changes and query is empty
   useEffect(() => {
@@ -103,7 +117,10 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
       });
     } else {
       // Cancel/ignore in-flight searches when palette closes
+      pendingEnter.current = false;
       requestIdRef.current++;
+      setQuery("");
+      setResults(cachedRecentNotes);
     }
   }, [isOpen]);
 
@@ -115,7 +132,6 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
     }
 
     setSearchError(false);
-    const trimmed = query.trim();
     const reqId = ++requestIdRef.current;
 
     // Empty query -> show notes or cached recent documents immediately
@@ -164,7 +180,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
     }, 10);
 
     return () => clearTimeout(timer);
-  }, [query, isOpen]);
+  }, [trimmed, isOpen]);
 
   // Hover updates the highlight without moving the list under the pointer.
   useLayoutEffect(() => {
@@ -195,6 +211,12 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
     },
     [results, onSelectNote, onClose]
   );
+
+  useLayoutEffect(() => {
+    if (!isOpen || rows === null || !pendingEnter.current) return;
+    pendingEnter.current = false;
+    if (rows.length) handleSelectCurrent(0);
+  }, [isOpen, rows, handleSelectCurrent]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Tab") {
@@ -227,10 +249,11 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
     }
 
     if (e.key === "Enter") {
-      if (e.target instanceof HTMLButtonElement) return;
+      if (e.nativeEvent.isComposing || e.target instanceof HTMLButtonElement) return;
       e.preventDefault();
       e.stopPropagation();
-      handleSelectCurrent(selectedIndex);
+      if (rows === null) pendingEnter.current = true;
+      else handleSelectCurrent(selectedIndex);
       return;
     }
 
@@ -280,7 +303,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
             type="text"
             className="smart-search-input"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => changeQuery(e.target.value)}
             placeholder="Search notes…"
             autoFocus
             spellCheck={false}
@@ -291,7 +314,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
               type="button"
               className="smart-search-clear-btn"
               onClick={() => {
-                setQuery("");
+                changeQuery("");
                 inputRef.current?.focus();
               }}
               aria-label="Clear search"
@@ -308,8 +331,10 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
         </div>
 
         {/* Minimalist Results List (Strict single-item highlight) */}
-        <div className="smart-search-list" ref={listRef} role="listbox">
-          {results && results.length > 0 ? (
+        <div className="smart-search-list" ref={listRef} role="listbox" aria-busy={rows === null}>
+          {rows === null ? (
+            <div className="smart-search-empty" role="status">Searching…</div>
+          ) : results.length > 0 ? (
             results.map((item, index) => {
               const isSelected = index === selectedIndex;
 

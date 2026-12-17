@@ -1,3 +1,4 @@
+import type { NoteSummary } from "../lib/db";
 import { updateGlass } from "./updateGlass";
 import { useEffect, useState } from "react";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../lib/storage";
@@ -11,6 +12,7 @@ const welcomeKey = "raynote_welcome_completed";
 
 interface NoteEditorProps {
   noteId: string | null;
+  imageDropRef?: React.Ref<(file: File) => void>;
   hasNotes?: boolean;
   createCommand?: { enabled: boolean; hotkey: string };
   onNewNote?: () => void;
@@ -18,12 +20,12 @@ interface NoteEditorProps {
   noteTitle?: string;
   onSetTitle?: (title: string) => void;
   onReadOnlyNoteChange?: (noteId: string | null) => void;
-  onUpdate: (id: string, content: string, titleHint?: string) => Promise<string | void> | string | void;
+  onUpdate: (id: string, content: string, titleHint?: string, previewHint?: string) => Promise<string | void> | string | void;
   onRecoverOrphan?: (content: string) => void;
+  onDocumentLoaded?: (summary: NoteSummary) => void;
   onSwitchFailed?: (failedId: string, error: unknown) => void;
   onSwitchConflict?: (info: SwitchConflictInfo) => void;
   onInitialDocumentSettled?: (noteId: string, loaded: boolean) => void;
-  discardedNoteId?: string | null;
   zoomLevel: number;
   showBlockControls?: boolean;
   isFullscreen?: boolean;
@@ -34,6 +36,7 @@ interface NoteEditorProps {
 
 export function NoteEditor({
   noteId,
+  imageDropRef,
   hasNotes,
   createCommand,
   onNewNote,
@@ -43,10 +46,10 @@ export function NoteEditor({
   onReadOnlyNoteChange,
   onUpdate,
   onRecoverOrphan,
+  onDocumentLoaded,
   onSwitchFailed,
   onSwitchConflict,
   onInitialDocumentSettled,
-  discardedNoteId,
   zoomLevel,
   showBlockControls,
   isFullscreen,
@@ -101,16 +104,17 @@ export function NoteEditor({
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
       <Editor
         noteId={noteId}
+        imageDropRef={imageDropRef}
         noteTitle={noteTitle}
         onSetTitle={onSetTitle}
         onReadOnlyNoteChange={onReadOnlyNoteChange}
         initialContent={content || ""}
         onUpdate={onUpdate}
         onRecoverOrphan={onRecoverOrphan}
+        onDocumentLoaded={onDocumentLoaded}
         onSwitchFailed={onSwitchFailed}
         onSwitchConflict={onSwitchConflict}
         onInitialDocumentSettled={onInitialDocumentSettled}
-        discardedNoteId={discardedNoteId}
         zoomLevel={zoomLevel}
         showBlockControls={showBlockControls}
         isFullscreen={isFullscreen}

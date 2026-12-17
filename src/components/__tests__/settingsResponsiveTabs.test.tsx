@@ -137,6 +137,29 @@ describe("Settings sidebar navigation", () => {
     expect(items[1].getAttribute("aria-current")).toBe("page");
   });
 
+  it("rejects bare and Shift-only letters in the Settings shortcut recorder", async () => {
+    localStorage.setItem("notefast_settings_active_pane", "commands");
+    await act(async () => root.render(<SettingsApp />));
+    const record = host.querySelector<HTMLButtonElement>(".settings-cmd-kbd")!;
+    const enterShortcut = async (key: string, modifiers: KeyboardEventInit) => {
+      await act(async () => record.click());
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", {
+          key, code: "KeyA", bubbles: true, cancelable: true, ...modifiers,
+        }));
+      });
+    };
+    expect(record.textContent).toBe("⌘N");
+    await enterShortcut("a", {});
+    expect(host.textContent).toContain("Include ⌘, ⌥, ⌃ or Hyper with a key.");
+    await enterShortcut("A", { shiftKey: true });
+    expect(record.textContent).toBe("⌘N");
+    expect(localStorage.getItem("notefast_commands_config")).toBeNull();
+    await enterShortcut("å", { altKey: true });
+    expect(record.textContent).toBe("⌥A");
+    expect(JSON.parse(localStorage.getItem("notefast_commands_config")!)[0].hotkey).toBe("⌥A");
+  });
+
   it("starts filtering from Commands without consuming shortcuts or alias edits", async () => {
     await act(async () => root.render(<SettingsApp />));
     const commands = host.querySelectorAll<HTMLButtonElement>(".settings-sidebar-item")[1];

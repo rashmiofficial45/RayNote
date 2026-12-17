@@ -664,8 +664,45 @@ pub fn run() {
 
             // Initialize database
             let app_dir = app.path().app_data_dir().expect("Failed to get app data dir");
-            let db = std::sync::Arc::new(Database::new(app_dir.clone()).expect("Failed to initialize database"));
-            app.manage(db);
+            let db = Database::new(app_dir.clone()).inspect_err(|error| {
+                eprintln!("RayNote database startup failed: {error}");
+                #[cfg(target_os = "macos")]
+                if let Some(main) = tauri_nspanel::objc2_foundation::MainThreadMarker::new() {
+                    use tauri_nspanel::objc2_foundation::NSString;
+                    let alert = objc2_app_kit::NSAlert::new(main);
+                    alert.setMessageText(&NSString::from_str("RayNote couldn’t safely open your notes"));
+                    alert.setInformativeText(&NSString::from_str(&format!(
+                        "Check available space and folder permissions, and use the latest version of RayNote. Keep the entire folder below, including any Upgrade Backups, before attempting recovery.\n\n{}",
+                        app_dir.display()
+                    )));
+                    alert.runModal();
+                }
+            })?;
+            #[cfg(target_os = "macos")]
+            if let Some(main) = tauri_nspanel::objc2_foundation::MainThreadMarker::new() {
+                use tauri_nspanel::objc2_foundation::NSString;
+                let recovery = database::recovery::offer_legacy_recovery(&db, &app_dir, |count| {
+                    let alert = objc2_app_kit::NSAlert::new(main);
+                    alert.setMessageText(&NSString::from_str("Recover your older notes?"));
+                    let notes = if count == 1 { "1 note".to_owned() } else { format!("{count} notes") };
+                    alert.setInformativeText(&NSString::from_str(&format!(
+                        "Your RayNote library is empty. An older NoteFast library on this Mac contains {notes}. RayNote can copy these notes into your library. The original files will stay in place."
+                    )));
+                    alert.addButtonWithTitle(&NSString::from_str("Keep Library Empty"));
+                    alert.addButtonWithTitle(&NSString::from_str("Recover Notes"));
+                    alert.runModal() == objc2_app_kit::NSAlertSecondButtonReturn
+                });
+                if let Err(error) = recovery {
+                    eprintln!("Legacy recovery failed: {error}");
+                    let alert = objc2_app_kit::NSAlert::new(main);
+                    alert.setMessageText(&NSString::from_str("RayNote couldn’t finish checking your older notes"));
+                    alert.setInformativeText(&NSString::from_str(
+                        "Your original files are still in place. Check free space and folder permissions, then reopen RayNote to try again."
+                    ));
+                    alert.runModal();
+                }
+            }
+            app.manage(std::sync::Arc::new(db));
 
             #[cfg(not(target_os = "macos"))]
             {
@@ -793,6 +830,7 @@ pub fn run() {
             search_documents,
             get_note,
             create_note,
+            create_note_with_content,
             update_note,
             delete_note,
             list_trashed_notes,

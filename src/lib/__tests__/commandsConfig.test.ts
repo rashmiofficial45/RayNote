@@ -45,6 +45,24 @@ describe("commandsConfig", () => {
     expect(splitHotkeyToKeys("")).toEqual([]);
   });
 
+  it("resets unsafe legacy bindings without altering enabled state or built-in text triggers", () => {
+    localStorage.setItem("notefast_commands_config", JSON.stringify([
+      { id: "create", hotkey: "A" },
+      { id: "delete", hotkey: "⇧D", enabled: false },
+      { id: "bold", hotkey: 1 },
+      { id: "link", hotkey: "✦J" },
+      { id: "divider", hotkey: "---" },
+      { id: "slash", hotkey: "/" },
+    ]));
+    const config = getStoredCommandsConfig();
+    expect(getCommandHotkey(config, "create").hotkey).toBe("⌘N");
+    expect(getCommandHotkey(config, "delete")).toEqual({ enabled: false, hotkey: "⇧⌘⌫" });
+    expect(getCommandHotkey(config, "bold").hotkey).toBe("⌘B");
+    expect(getCommandHotkey(config, "link").hotkey).toBe("✦J");
+    expect(getCommandHotkey(config, "divider").hotkey).toBe("---");
+    expect(getCommandHotkey(config, "slash").hotkey).toBe("/");
+  });
+
   it("merges user customized shortcuts from localStorage", () => {
     const custom = [
       { id: "browse", title: "Search & Navigate Notes", hotkey: "⌘O", enabled: true, category: "commands" },

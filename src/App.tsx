@@ -22,7 +22,10 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspen
 import { TitleBar } from "./components/TitleBar";
 import { MoveToTrashDialog } from "./components/MoveToTrashDialog";
 import { TrashDialog } from "./components/TrashDialog";
-import { CommandPalette } from "./components/CommandPalette";
+import { runEditorCommand } from "./editor/shortcutsExtension";
+import { executeContextMenuAction, resolveContextMenuState } from "./editor/contextMenuUtils";
+import { togglePreference } from "./lib/preferenceCommands";
+import { CommandPalette, type PaletteView } from "./components/CommandPalette";
 import { NoteEditor } from "./components/NoteEditor";
 import { Toast, ToastData } from "./components/Toast";
 import { ShortcutsModal } from "./components/ShortcutsModal";
@@ -57,13 +60,15 @@ import type { Editor } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { smartToggleMark } from "./editor/formatMemory";
 import { dismissSlashCommand } from "./editor/SlashCommand";
-import { ensureFirstLineHeading } from "./editor/markdownUtils";
+import { prepareImport, type PreparedImport } from "./editor/importDocument";
+import { ImportAttachmentsDialog } from "./components/ImportAttachmentsDialog";
 import {
   getRecentNotes,
   getAllNotes,
   getAdjacentNote,
   getNote,
   createNote,
+  createNoteWithContent,
   updateNote,
   deleteNote,
   discardEditorNote,
@@ -264,7 +269,7 @@ function App() {
     }
   }, []);
   const [activePanel, setActivePanel] = useState<"palette" | "notes" | "shortcuts" | "find" | "trash" | null>(null);
-  const [paletteInitialView, setPaletteInitialView] = useState<"actions" | "settings">("actions");
+  const [paletteInitialView, setPaletteInitialView] = useState<PaletteView>("actions");
   const closePalette = useCallback(() => setActivePanel((panel) => panel === "palette" ? null : panel), []);
   const closeSmartSearch = useCallback(() => setActivePanel((panel) => panel === "notes" ? null : panel), []);
   const closeShortcuts = useCallback(() => setActivePanel((panel) => panel === "shortcuts" ? null : panel), []);
@@ -293,7 +298,6 @@ function App() {
 
   const [switchConflict, setSwitchConflict] = useState<SwitchConflictInfo | null>(null);
   const [editorReloadKey, setEditorReloadKey] = useState(0);
-  const [discardedNoteId, setDiscardedNoteId] = useState<string | null>(null);
 
   const [escLosesFocus, setEscLosesFocus] = useState<boolean>(() => {
     return safeLocalStorageGetItem("notefast_esc_loses_focus") === "true";
@@ -546,16 +550,16 @@ function App() {
     [notes, recentNotes, showToast, pruneHistory]
   );
 
-  /**
-   * Switches the active note with instantaneous UI response.
-   * Execution pipeline:
-   * 1. Updates `activeNoteId` state & persists active note ID to localStorage.
-   * 2. Appends ID to history stack (capped at 50 items) for back/forward navigation.
-   * 3. Checks in-memory `noteCache` first (0ms latency, zero layout flicker).
-   * 4. If cache miss, falls back to SQLite.
-   * 5. Dispatches asynchronous `getNote(id)` to SQLite with concurrency check
-   *    (`activeFetchIdRef`) to prevent out-of-order race conditions.
-   */
+  // The editor owns the SQLite read. A second fetch here could finish after
+  // a save and put an older document back into the cache and recovery store.
+  const handleDocumentLoaded = useCallback((summary: NoteSummary) => {
+    if (selectedNoteIdRef.current !== summary.id) return;
+    const cached = noteCache.peek(summary.id);
+    if (cached?.unsaved || cached?.baseUpdatedAt !== summary.updated_at) return;
+    setActiveNoteSummary(summary);
+    titleStore.setTitle(summary.title);
+  }, []);
+
   const handleSelectNote = useCallback((id: string, summaryHint?: NoteSummary, recordHistory = true, historyIndex?: number) => {
     if (exitingRef.current) return;
     if (recordHistory && navigationHistoryRef.current.ids[navigationHistoryRef.current.index] === id &&
@@ -614,28 +618,6 @@ function App() {
     if (!cached) {
       // A pending load must not leave the previous note's recovery content under this ID.
       noteCache.persistActiveToLocalStorage(id, "");
-      // Single fetch: populates both noteCache and activeNoteSummary
-      getNote(id)
-        .then((fullNote) => {
-          if (activeFetchIdRef.current === requestId && fullNote) {
-            // The editor may have accepted edits while this duplicate summary fetch was pending.
-            if (noteCache.peek(id)?.unsaved) return;
-            noteCache.set(fullNote.id, fullNote.content, fullNote.updated_at, fullNote.title, 0);
-            titleStore.setTitle(fullNote.title);
-            setActiveNoteSummary({
-              id: fullNote.id,
-              title: fullNote.title,
-              preview: fullNote.preview,
-              created_at: fullNote.created_at,
-              updated_at: fullNote.updated_at,
-              is_pinned: fullNote.is_pinned,
-            });
-            noteCache.persistActiveToLocalStorage(id, fullNote.content, fullNote.updated_at, false);
-          }
-        })
-        .catch((err) => {
-          console.error("Failed to load note content:", err);
-        });
     } else {
       if (!summaryHint) {
         const inRecents = recentNotes.find((n) => n.id === id);
@@ -665,12 +647,14 @@ function App() {
   const [previewFile, setPreviewFile] = useState<PreviewFileData | null>(null);
   const [droppedFilePrompt, setDroppedFilePrompt] = useState<{ file: File; text: string } | null>(null);
 
-  const hasBlockingDialog = Boolean(droppedFilePrompt || previewFile || switchConflict);
+  const [pendingImport, setPendingImport] = useState<PreparedImport | null>(null);
+  const hasBlockingDialog = Boolean(droppedFilePrompt || previewFile || pendingImport || switchConflict);
   const visiblePanel = hasBlockingDialog ? null : activePanel;
 
   useEffect(() => {
     if (hasBlockingDialog) setActivePanel(null);
   }, [hasBlockingDialog]);
+  const imageDropRef = useRef<((file: File) => void) | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const viewFileInputRef = useRef<HTMLInputElement>(null);
@@ -683,40 +667,38 @@ function App() {
     viewFileInputRef.current?.click();
   }, []);
 
-  /**
-   * Reads an imported file from disk, parses its title from YAML frontmatter / headings,
-   * generates a new note in SQLite, stores it in memory cache, prepends it to the note list,
-   * and navigates directly to the new note.
-   */
-  const processImportFile = useCallback(
-    async (file: File) => {
-      try {
-        const text = await file.text();
-        const fallbackTitle = file.name.replace(/\.[^/.]+$/, "");
-        const formattedText = ensureFirstLineHeading(text, fallbackTitle);
-        const title = extractTitleFromMarkdown(formattedText, file.name);
-        const newNote = await createNote();
-        await updateNote(newNote.id, title, formattedText);
-        noteCache.set(newNote.id, formattedText, new Date().toISOString(), title, 0);
-        const preview = getPreviewText(formattedText);
-        const summary: NoteSummary = {
-          id: newNote.id,
-          title,
-          preview,
-          created_at: newNote.created_at,
-          updated_at: new Date().toISOString(),
-          is_pinned: false,
-        };
-        setNotes((prev) => [summary, ...prev.filter((n) => n.id !== summary.id)].slice(0, 30));
-        handleSelectNote(newNote.id);
-        showToast(`Imported "${title}" to notes`, <Check size={14} />);
-      } catch (err) {
-        console.error("Failed to import file:", err);
-        showToast("Failed to import file", <Trash2 size={14} />);
-      }
-    },
-    [handleSelectNote, showToast]
-  );
+  // Quick View, drag and drop, and the file picker commit exactly the same
+  // validated document, after any required local images have been supplied.
+  const saveImport = useCallback(async ({ title, doc }: PreparedImport) => {
+    const { content, ...summary } = await createNoteWithContent(title, JSON.stringify(doc));
+    noteCache.set(summary.id, content, summary.updated_at, summary.title, 0);
+    setNotes(prev => [summary, ...prev.filter(n => n.id !== summary.id)].slice(0, 30));
+    handleSelectNote(summary.id, summary);
+    showToast(`Imported "${summary.title}" to notes`, <Check size={14} />);
+  }, [handleSelectNote, showToast]);
+
+  const importDocument = useCallback(async (file: PreviewFileData) => {
+    try {
+      const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;
+      const prepared = prepareImport(file, editor?.schema);
+      if (prepared.images.size) setPendingImport(prepared);
+      else await saveImport(prepared);
+    } catch (err) {
+      console.error("Failed to import file:", err);
+      showToast(err instanceof Error ? err.message : "Failed to import file", <Trash2 size={14} />);
+      throw err; // Keep Quick View open for a retry.
+    }
+  }, [saveImport, showToast]);
+
+  const processImportFile = useCallback(async (file: File, text?: string) => {
+    try {
+      text ??= await file.text();
+    } catch {
+      showToast("Failed to read file", <Trash2 size={14} />);
+      return;
+    }
+    await importDocument({ name: file.name, content: text }).catch(() => {});
+  }, [importDocument, showToast]);
 
   /**
    * Opens a file in the standalone MarkdownViewerModal for non-destructive reading.
@@ -787,15 +769,16 @@ function App() {
    * with options to either "View without saving" or "Import to Notes".
    */
   const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
     setIsDragOver(false);
+    // ProseMirror already claimed a drop inside the document. The window
+    // fallback only owns drops outside the editor, such as the margins.
+    if (e.defaultPrevented) return;
+    e.preventDefault();
     const files = e.dataTransfer.files;
     if (files && files.length > 0) {
       const file = files[0];
       const isMd =
-        file.name.endsWith(".md") ||
-        file.name.endsWith(".markdown") ||
-        file.name.endsWith(".txt") ||
+        /\.(md|markdown|txt)$/i.test(file.name) ||
         file.type.includes("markdown") ||
         file.type.includes("text");
       const isImage =
@@ -803,31 +786,14 @@ function App() {
         /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(file.name);
 
       if (isMd) {
-        const text = await file.text();
-        setDroppedFilePrompt({ file, text });
+        try {
+          const text = await file.text();
+          setDroppedFilePrompt({ file, text });
+        } catch {
+          showToast("Failed to read file", <Trash2 size={14} />);
+        }
       } else if (isImage) {
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          const dataUrl = ev.target?.result as string;
-          if (dataUrl && (window as any).__RAYNOTE_EDITOR__) {
-            const img = new Image();
-            img.onload = () => {
-              const editor = (window as any).__RAYNOTE_EDITOR__;
-              const editorWidth = editor?.view?.dom?.clientWidth || 600;
-              const initialWidth = Math.round(
-                Math.min(img.naturalWidth || 500, Math.max(300, editorWidth - 32))
-              );
-              editor.chain().focus().setImage({
-                src: dataUrl,
-                alt: file.name || "Dropped image",
-                width: `${initialWidth}px`,
-                alignment: "center",
-              }).run();
-            };
-            img.src = dataUrl;
-          }
-        };
-        reader.readAsDataURL(file);
+        imageDropRef.current?.(file);
       }
     }
   };
@@ -921,7 +887,6 @@ function App() {
 
         // The replacement is durable. Stop the old editor from saving/recovering its missing ID again.
         discardEditorNote(currentSourceId);
-        setDiscardedNoteId(currentSourceId);
         noteCache.delete(currentSourceId);
         clearActiveNoteSnapshot(currentSourceId);
 
@@ -1167,13 +1132,14 @@ function App() {
    */
   const handleNextNote = useCallback(async () => {
     if (!activeNoteId || isNavigatingRef.current) return;
+    const requestId = activeFetchIdRef.current;
     isNavigatingRef.current = true;
     try {
       await flushEditorNow();
       flushPendingTitle();
       await flushSaveQueue();
       const nextId = await getAdjacentNote(activeNoteId, "next");
-      if (nextId) {
+      if (nextId && requestId === activeFetchIdRef.current && selectedNoteIdRef.current === activeNoteId) {
         handleSelectNote(nextId);
       }
     } catch (err) {
@@ -1189,13 +1155,14 @@ function App() {
    */
   const handlePreviousNote = useCallback(async () => {
     if (!activeNoteId || isNavigatingRef.current) return;
+    const requestId = activeFetchIdRef.current;
     isNavigatingRef.current = true;
     try {
       await flushEditorNow();
       flushPendingTitle();
       await flushSaveQueue();
       const prevId = await getAdjacentNote(activeNoteId, "prev");
-      if (prevId) {
+      if (prevId && requestId === activeFetchIdRef.current && selectedNoteIdRef.current === activeNoteId) {
         handleSelectNote(prevId);
       }
     } catch (err) {
@@ -1250,48 +1217,41 @@ function App() {
    */
   const handleDuplicateNote = useCallback(async () => {
     if (!activeNoteId) return;
+    const requestId = activeFetchIdRef.current;
     try {
       await flushEditorNow();
       await flushSaveQueue();
-      let content = noteCache.get(activeNoteId)?.content;
-      if (!content) {
-        const full = await getNote(activeNoteId);
-        content = full?.content || "";
-      }
-      const currentSummary = notes.find((n) => n.id === activeNoteId);
-      const note = await createNote();
-      const sourceTitle = noteCache.peek(activeNoteId)?.title || currentSummary?.title || activeNoteSummary?.title;
-      const title = sourceTitle ? `${sourceTitle} (Copy)` : "Untitled (Copy)";
+      const source = noteCache.peek(activeNoteId) ?? await getNote(activeNoteId);
+      if (!source) throw new Error("Source note unavailable");
+      let content = source.content;
+      const sourceTitle = source.title || notes.find(n => n.id === activeNoteId)?.title || "Untitled";
+      const title = `${sourceTitle} (Copy)`;
       try {
         const doc = JSON.parse(content);
-        if (doc.content?.[0]?.type === "heading" && doc.content[0].attrs?.level === 1) {
-          doc.content[0].content = [{ type: "text", text: title }];
+        const heading = doc.content?.[0];
+        if (heading?.type === "heading" && heading.attrs?.level === 1) {
+          // Preserve marks, links and inline nodes in the original title.
+          if (heading.content?.length) heading.content.push({ type: "text", text: " (Copy)" });
+          else heading.content = [{ type: "text", text: title }];
           content = JSON.stringify(doc);
         }
       } catch {
-        content = content.replace(/^#\s+[^\r\n]+/, `# ${title}`);
+        content = content.replace(/^#[ \t]+[^\r\n]+/, heading => heading + " (Copy)");
       }
-      await updateNote(note.id, title, content);
-
-      noteCache.set(note.id, content, new Date().toISOString(), title, 0);
-      const preview = getPreviewText(content);
-      const newSummary: NoteSummary = {
-        id: note.id,
-        title,
-        preview,
-        created_at: note.created_at,
-        updated_at: new Date().toISOString(),
-        is_pinned: false,
-      };
-
-      setActiveNoteSummary(newSummary);
-      const freshRecents = await getRecentNotes(30);
-      setRecentNotes(freshRecents);
-      safeLocalStorageSetItem(STORAGE_KEYS.CACHED_NOTES, JSON.stringify(freshRecents));
-      handleSelectNote(note.id, newSummary);
+      const { content: body, ...summary } = await createNoteWithContent(title, content);
+      noteCache.set(summary.id, body, summary.updated_at, title, 0);
+      try {
+        const recents = await getRecentNotes(30);
+        setRecentNotes(recents);
+        safeLocalStorageSetItem(STORAGE_KEYS.CACHED_NOTES, JSON.stringify(recents));
+      } catch {
+        setRecentNotes(previous => [summary, ...previous.filter(n => n.id !== summary.id)].slice(0, 30));
+      }
+      if (activeFetchIdRef.current === requestId) handleSelectNote(summary.id, summary);
       showToast("Note duplicated", <Copy size={14} />);
     } catch (err) {
       console.error("Failed to duplicate note:", err);
+      showToast("Could not duplicate this note.", <AlertTriangle size={14} />);
     }
   }, [activeNoteId, notes, handleSelectNote, showToast]);
 
@@ -1343,7 +1303,7 @@ function App() {
   }, [commandsConfig]);
 
   const handleOpenCommandPalette = useCallback(
-    (view: "actions" | "settings" = "actions") => {
+    (view: PaletteView = "actions") => {
       // 1. Open palette immediately (0ms) with existing cached recents
       setPaletteInitialView(view);
       setActivePanel("palette");
@@ -1456,7 +1416,7 @@ function App() {
    * - Computes plain-text preview snippet and updates the note list summary for `id`.
    */
   const handleUpdateNote = useCallback(
-    async (id: string, content: string, titleHint?: string) => {
+    async (id: string, content: string, titleHint?: string, previewHint?: string) => {
       if (!id) return;
       try {
         const currentSummary = notes.find((n) => n.id === id);
@@ -1468,11 +1428,13 @@ function App() {
           ? titleHint.trim()
           : (existingTitle || "Untitled");
 
-        noteCache.updateContent(id, content, title);
+        if (cachedNote?.content !== content || cachedNote.title !== title || !cachedNote.unsaved) {
+          noteCache.updateContent(id, content, title);
+        }
 
-        const newUpdatedAt = await updateNote(id, title, content);
+        const newUpdatedAt = await updateNote(id, title, content, cachedNote?.baseUpdatedAt || currentSummary?.updated_at);
 
-        const preview = getPreviewText(content);
+        const preview = previewHint ?? getPreviewText(content);
 
         setNotes((prev) => {
           const updated = prev.map((n) =>
@@ -1506,14 +1468,16 @@ function App() {
         console.error("Failed to update note:", err);
         const errMsg = String(err?.message || err || "");
         if (
-          errMsg === "NOTE_NOT_FOUND" ||
+          errMsg.includes("NOTE_REVISION_CONFLICT") ||
           errMsg.includes("NOTE_NOT_FOUND") ||
           errMsg.includes("Query returned no rows") ||
           errMsg.includes("QueryReturnedNoRows")
         ) {
-          console.warn(`[save] Note ${id} missing from SQLite. Routing to orphan recovery.`);
+          console.warn(`[save] Note ${id} changed or was removed. Recovering local edits.`);
           showToast(
-            "Note no longer exists in database. Recovering changes...",
+            errMsg.includes("NOTE_REVISION_CONFLICT")
+              ? "A newer version exists. Saving your edits in a separate note…"
+              : "Note no longer exists in database. Recovering changes...",
             <AlertTriangle size={14} className="text-amber-400" />
           );
           try {
@@ -1550,10 +1514,7 @@ function App() {
         await deleteNote(id);
         pruneHistory(new Set([id]));
         discardEditorNote(id);
-        if (activeNoteId === id) {
-          activeFetchIdRef.current++;
-          setDiscardedNoteId(id);
-        }
+        if (activeNoteId === id) activeFetchIdRef.current++;
         noteCache.delete(id);
         clearCachedRecentSearchResults();
         clearActiveNoteSnapshot(id);
@@ -1569,8 +1530,10 @@ function App() {
           if (freshRecents.length > 0) {
             handleSelectNote(freshRecents[0].id, freshRecents[0]);
           } else {
+            selectedNoteIdRef.current = null;
             setActiveNoteId(null);
             setActiveNoteSummary(null);
+            titleStore.reset();
             clearActiveNoteSnapshot(id);
           }
         }
@@ -1602,16 +1565,23 @@ function App() {
       flushPendingTitle();
       await flushSaveQueue();
       const allNotes = await getAllNotes();
-      const results = await Promise.allSettled(allNotes.map((n) => deleteNote(n.id)));
-      const deleted = new Set(allNotes.filter((_, i) => results[i].status === "fulfilled").map(n => n.id));
+      // SQLite has one writer. Bound pending native calls even for a large library.
+      const deleted = new Set<string>();
+      for (let start = 0; start < allNotes.length; start += 16) {
+        const batch = allNotes.slice(start, start + 16);
+        const results = await Promise.allSettled(batch.map(n => deleteNote(n.id)));
+        results.forEach((result, i) => {
+          if (result.status === "fulfilled") deleted.add(batch[i].id);
+        });
+      }
       for (const id of deleted) {
         discardEditorNote(id);
         noteCache.delete(id);
       }
       pruneHistory(deleted);
       activeFetchIdRef.current++;
-      const failures = results.filter(r => r.status === "rejected");
-      const remaining = failures.length ? (await getRecentNotes(30).catch(error => {
+      const failureCount = allNotes.length - deleted.size;
+      const remaining = failureCount ? (await getRecentNotes(30).catch(error => {
         console.error("Failed to refresh after partial deletion", error);
         return allNotes;
       })).filter(n => !deleted.has(n.id)) : [];
@@ -1621,27 +1591,27 @@ function App() {
       pendingCachedNotesJsonRef.current = null;
       safeLocalStorageSetItem(STORAGE_KEYS.CACHED_NOTES, JSON.stringify(remaining));
       if (!activeNoteId || deleted.has(activeNoteId)) {
-        setDiscardedNoteId(activeNoteId);
         if (remaining.length) handleSelectNote(remaining[0].id, remaining[0]);
         else {
+          selectedNoteIdRef.current = null;
           setActiveNoteId(null);
           setActiveNoteSummary(null);
           titleStore.reset();
         }
       }
-      if (!failures.length) {
+      if (!failureCount) {
         noteCache.clear();
         clearActiveNoteSnapshot();
         navigationHistoryRef.current = { ids: [], index: -1 };
       }
-      if (failures.length) throw new Error(`Could not move ${failures.length} note(s) to Trash. Remaining notes were kept.`);
+      if (failureCount) throw new Error(`Could not move ${failureCount} note(s) to Trash. Remaining notes were kept.`);
     })();
     clearingNotesRef.current = operation.finally(() => {
       clearingNotesRef.current = null;
       setIsClearingNotes(false);
     });
     return clearingNotesRef.current;
-  }, [activeNoteId, flushPendingTitle]);
+  }, [activeNoteId, flushPendingTitle, handleSelectNote, pruneHistory]);
 
   useEffect(() => {
     let disposed = false;
@@ -1686,40 +1656,42 @@ function App() {
   }, [switchConflict, showToast]);
 
   const conflictDiscardInFlightRef = useRef(false);
+  const activeConflictRef = useRef(switchConflict);
+  activeConflictRef.current = switchConflict;
   const handleConflictDiscard = useCallback(async () => {
     if (!switchConflict || conflictDiscardInFlightRef.current) return;
     conflictDiscardInFlightRef.current = true;
+    const { failedNoteId, targetNoteId } = switchConflict;
+    const destinationId = targetNoteId || failedNoteId;
+    const requestId = activeFetchIdRef.current;
     try {
-    const targetId = switchConflict.targetNoteId;
-    if (!targetId || targetId === switchConflict.failedNoteId) {
-      try {
-        await flushSaveQueue();
-        const saved = await getNote(switchConflict.failedNoteId);
-        if (!saved) throw new Error("The saved note is no longer available");
-        if (getEditorNoteId() !== saved.id) return;
-        // Invalidate the old editor before unmount so it cannot flush discarded
-        // changes back over the saved version. Mount a clean editing session.
-        discardEditorNote(saved.id);
-        noteCache.set(saved.id, saved.content, saved.updated_at, saved.title, 0, false);
-        noteCache.persistActiveToLocalStorage(saved.id, saved.content, saved.updated_at, false);
-        setActiveNoteSummary(saved);
-        titleStore.setTitle(saved.title);
-        setDiscardedNoteId(null);
-        setEditorReloadKey(key => key + 1);
+      // Leave the user's draft untouched until we can load the destination.
+      await flushSaveQueue();
+      const destination = await getNote(destinationId);
+      if (activeConflictRef.current !== switchConflict || requestId !== activeFetchIdRef.current ||
+          getEditorNoteId() !== failedNoteId) return;
+      if (!destination) throw new Error("The saved note is no longer available");
+      if (readEditorRecoverySnapshot(failedNoteId)?.content !== switchConflict.content) {
+        showToast("The note changed. Your edits are still available.");
         setSwitchConflict(null);
-        saveStatusStore.reset();
-      } catch (error) {
-        console.error("Could not restore saved note", error);
-        showToast("Could not restore saved note. Your edits are still available.");
+        return;
       }
-      return;
-    }
-    setDiscardedNoteId(switchConflict.failedNoteId);
-    setSwitchConflict(null);
-    saveStatusStore.reset();
-    if (targetId && targetId !== switchConflict.failedNoteId) {
-      handleSelectNote(targetId);
-    }
+
+      // Invalidate the outgoing editor before unmount. Neither recovery path
+      // may replay the discarded draft when this note is opened again.
+      discardEditorNote(failedNoteId);
+      noteCache.delete(failedNoteId);
+      clearActiveNoteSnapshot(failedNoteId);
+      if (!noteCache.peek(destinationId)?.unsaved) {
+        noteCache.set(destinationId, destination.content, destination.updated_at, destination.title);
+      }
+      // Selecting the current note again also refreshes its title and snapshot.
+      handleSelectNote(destinationId, destination, selectedNoteIdRef.current !== destinationId);
+      setEditorReloadKey(key => key + 1);
+      setSwitchConflict(null);
+    } catch (error) {
+      console.error("Could not restore saved note", error);
+      showToast("Could not restore saved note. Your edits are still available.");
     } finally {
       conflictDiscardInFlightRef.current = false;
     }
@@ -1858,7 +1830,7 @@ function App() {
   }, [activeNoteId, activeNote, showToast]);
 
   /**
-   * Batch exports all notes from SQLite into individual Markdown files via Tauri native dialog.
+   * Flush the editor before the native exporter reads notes and writes attachments.
    */
   const handleExportAllNotes = useCallback(async () => {
     if (notes.length === 0) {
@@ -1868,11 +1840,18 @@ function App() {
     try {
       await flushEditorNow();
       await flushSaveQueue();
+    } catch (err) {
+      console.error("Save before export failed:", err);
+      showToast("Changes could not be saved. Export aborted to protect unwritten edits.", <AlertTriangle size={14} />);
+      return;
+    }
+    try {
       const resultMsg = await exportAllNotesFromDb();
       showToast(resultMsg || `Exported ${notes.length} note${notes.length > 1 ? "s" : ""}`, <FileDown size={14} />);
     } catch (err) {
       console.error("Export all failed:", err);
-      showToast("Changes could not be saved. Export aborted to protect unwritten edits.", <AlertTriangle size={14} className="text-amber-400" />);
+      const message = err instanceof Error ? err.message : String(err);
+      showToast(message.startsWith("Could not export note ") ? message : "Export failed. Check free space and folder permissions.", <AlertTriangle size={14} />);
     }
   }, [notes.length, showToast]);
 
@@ -1902,6 +1881,17 @@ function App() {
     showToast("Zoom: 120% (Default)", <RotateCcw size={14} />);
   }, [setZoomLevel, showToast]);
 
+  const promptClearAllNotes = useCallback(async () => {
+    if (!window.confirm("Move all notes to Trash? You can restore them from Trash.")) return;
+    try {
+      await handleClearAllNotes();
+      showToast("All notes moved to Trash", <Trash2 size={14} />);
+    } catch (error) {
+      console.error("Failed to clear notes:", error);
+      showToast("Could not move all notes to Trash", <AlertTriangle size={14} />);
+    }
+  }, [handleClearAllNotes, showToast]);
+
   /**
    * Master Global Keyboard Shortcuts Router:
    * Listens on window 'keydown' to handle hotkeys (Cmd+W hide, Cmd+N new note,
@@ -1909,13 +1899,31 @@ function App() {
    * respecting customizable user-configured hotkey overrides.
    */
   useEffect(() => {
+    const handlers: Record<string, () => void> = {
+      "export-all": handleExportAllNotes,
+      "copy-txt": handleCopyNoteAsText,
+      "upload-md-file": handleTriggerImportFile,
+      "view-md-file-no-upload": handleTriggerViewFile,
+      "sub-appearance-picker": () => handleOpenCommandPalette("sub_appearance"),
+      "sub-theme-picker": () => handleOpenCommandPalette("sub_accents"),
+      "sub-font-picker": () => handleOpenCommandPalette("sub_fonts"),
+      "sub-zoom-picker": () => handleOpenCommandPalette("sub_zoom"),
+      "open-finder-storage": () => { invoke("open_app_data_folder").catch(console.error); },
+      "danger-clear-notes": promptClearAllNotes,
+      "toggle-esc-loses-focus": () => showToast(togglePreference("toggle-esc-loses-focus")),
+      "toggle-menu-bar": () => showToast(togglePreference("toggle-menu-bar")),
+      "toggle-smooth-caret": () => showToast(togglePreference("toggle-smooth-caret")),
+    };
+    const optionalShortcuts = commandsConfig.filter(command => command.enabled && command.hotkey &&
+      Object.prototype.hasOwnProperty.call(handlers, command.id));
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (exitingRef.current || clearingNotesRef.current || deletingNoteRef.current) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      if (moveToTrash) return;
+      if (moveToTrash || e.isComposing || e.keyCode === 229) return;
       const isCmd = e.metaKey || e.ctrlKey;
       // The recorder owns every key, including shortcuts that close or delete notes.
       if (visiblePanel === "shortcuts" && document.querySelector(".shortcut-recorder")) return;
@@ -1938,7 +1946,7 @@ function App() {
       };
 
       // Quick View owns keyboard input while the underlying note is covered.
-      if (previewFile &&
+      if ((previewFile || pendingImport) &&
           !isTriggered("hide", "⌘W") &&
           !isTriggered("quit", "⌘Q") &&
           !isTriggered("settings", "⌘,")) return;
@@ -2015,6 +2023,15 @@ function App() {
         } else {
           handleOpenSmartSearch();
         }
+        return;
+      }
+
+      // Only scan optional commands the user has actually assigned.
+      const custom = optionalShortcuts.find(command => matchesEvent(e, command.hotkey));
+      if (custom) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!hasBlockingDialog && !e.repeat) handlers[custom.id]();
         return;
       }
 
@@ -2226,6 +2243,7 @@ function App() {
     activeNoteId,
     commandsConfig,
     droppedFilePrompt,
+    pendingImport,
     previewFile,
     escLosesFocus,
     handleNewNote,
@@ -2236,6 +2254,12 @@ function App() {
     handleCopyNoteAsMarkdown,
     handleCopyDeeplink,
     handleExportNote,
+    handleExportAllNotes,
+    handleCopyNoteAsText,
+    handleTriggerImportFile,
+    handleTriggerViewFile,
+    promptClearAllNotes,
+    showToast,
     handleNextNote,
     handlePreviousNote,
     handleGoBack,
@@ -2298,9 +2322,9 @@ function App() {
         <div className="drag-drop-overlay">
           <div className="drag-drop-modal">
             <Upload size={38} className="text-[var(--color-accent)] animate-bounce" />
-            <h3 className="drag-drop-title">Drop Markdown File</h3>
+            <h3 className="drag-drop-title">Drop a file</h3>
             <p className="drag-drop-subtitle">
-              Drop here to choose between Upload to notes or Quick View
+              Insert an image or open a Markdown or text file
             </p>
           </div>
         </div>
@@ -2335,12 +2359,12 @@ function App() {
                 <FileText size={22} className="text-[var(--color-accent)]" />
               </div>
               <div>
-                <h3 className="drop-prompt-title">Open Markdown Document</h3>
+                <h3 className="drop-prompt-title">{/\.txt$/i.test(droppedFilePrompt.file.name) ? "Open Text Document" : "Open Markdown Document"}</h3>
                 <p className="drop-prompt-filename">{droppedFilePrompt.file.name}</p>
               </div>
             </div>
             <p className="drop-prompt-desc">
-              Would you like to import this Markdown document into your RayNote notes or just view it?
+              Would you like to import this document into RayNote or just view it?
             </p>
             <div className="drop-prompt-actions">
               <button
@@ -2364,9 +2388,9 @@ function App() {
               <button
                 className="drop-prompt-btn upload-btn"
                 onClick={async () => {
-                  const file = droppedFilePrompt.file;
+                  const { file, text } = droppedFilePrompt;
                   setDroppedFilePrompt(null);
-                  await processImportFile(file);
+                  await processImportFile(file, text);
                 }}
               >
                 <Upload size={16} />
@@ -2393,7 +2417,7 @@ function App() {
       )}
 
       <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
-        {firstViewReady && activeNoteId === initialDocument?.id && !initialDocument.loaded && (
+        {firstViewReady && initialDocument && activeNoteId === initialDocument.id && !initialDocument.loaded && (
           <p className="mx-5 mt-14 text-sm text-[var(--text-secondary)]" role="status">
             Could not open this note. Press ⌘P to choose another note.
           </p>
@@ -2408,6 +2432,7 @@ function App() {
           </div>
         ) : (
           <NoteEditor
+            imageDropRef={imageDropRef}
             createCommand={commandsConfig.find(command => command.id === "create")}
             key={editorReloadKey}
             noteId={activeNoteId}
@@ -2418,10 +2443,10 @@ function App() {
             onReadOnlyNoteChange={setReadOnlyNoteId}
             onUpdate={handleUpdateNote}
             onRecoverOrphan={handleRecoverOrphan}
+            onDocumentLoaded={handleDocumentLoaded}
             onSwitchFailed={handleSwitchFailed}
             onSwitchConflict={(info) => setSwitchConflict(info)}
             onInitialDocumentSettled={initialViewReady.current ? undefined : handleInitialDocument}
-            discardedNoteId={discardedNoteId}
             zoomLevel={zoomLevel}
             isFullscreen={isFullscreen}
             showBlockControls={isFullscreen && !visiblePanel && !hasBlockingDialog && !moveToTrash}
@@ -2437,6 +2462,17 @@ function App() {
         <CommandPalette
           isOpen
           onClose={closePalette}
+          key={paletteInitialView}
+          onEditorCommand={activeNoteId && readOnlyNoteId !== activeNoteId ? id => {
+            const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;
+            if (!editor?.isEditable || editor.isDestroyed || getEditorNoteId() !== activeNoteId) return;
+            if (id === "copy" || id === "cut" || id === "paste") {
+              const context = resolveContextMenuState(editor);
+              if (context) void executeContextMenuAction(editor, id, context);
+            } else {
+              runEditorCommand(editor, id);
+            }
+          } : undefined}
           onHighlight={activeNoteId && readOnlyNoteId !== activeNoteId ? options => {
             const editor = (window as Window & { __RAYNOTE_EDITOR__?: Editor }).__RAYNOTE_EDITOR__;
             if (!editor?.isEditable || editor.isDestroyed || getEditorNoteId() !== activeNoteId) return;
@@ -2476,16 +2512,7 @@ function App() {
           onTriggerViewFile={handleTriggerViewFile}
           zoomLevel={zoomLevel}
           onSetZoom={setZoomLevel}
-          onPromptClearAllNotes={async () => {
-            if (!window.confirm("Move all notes to Trash? You can restore them from Trash.")) return;
-            try {
-              await handleClearAllNotes();
-              showToast("All notes moved to Trash", <Trash2 size={14} />);
-            } catch (error) {
-              console.error("Failed to clear notes:", error);
-              showToast("Could not move all notes to Trash", <AlertTriangle size={14} />);
-            }
-          }}
+          onPromptClearAllNotes={promptClearAllNotes}
           onOpenTrash={() => setActivePanel("trash")}
           onOpenSmartSearch={handleOpenSmartSearch}
         />
@@ -2515,31 +2542,13 @@ function App() {
             fileData={previewFile}
             onClose={() => setPreviewFile(null)}
             onShowToast={showToast}
-            onImportToNotes={async (title, markdown) => {
-              try {
-                const newNote = await createNote();
-                await updateNote(newNote.id, title, markdown);
-                const preview = getPreviewText(markdown);
-                noteCache.set(newNote.id, markdown, new Date().toISOString(), preview);
-                const summary: NoteSummary = {
-                  id: newNote.id,
-                  title,
-                  preview,
-                  created_at: newNote.created_at,
-                  updated_at: new Date().toISOString(),
-                  is_pinned: false,
-                };
-                setNotes((prev) => [summary, ...prev.filter((n) => n.id !== summary.id)].slice(0, 30));
-                handleSelectNote(newNote.id);
-                showToast(`Imported "${title}" to notes`, <Check size={14} />);
-              } catch (err) {
-                console.error(err);
-                showToast("Failed to import note", <Trash2 size={14} />);
-                throw err;
-              }
-            }}
+            onImportToNotes={() => importDocument(previewFile)}
           />
         </Suspense>
+      )}
+
+      {pendingImport && (
+        <ImportAttachmentsDialog prepared={pendingImport} onSave={saveImport} onClose={() => setPendingImport(null)} />
       )}
 
       {/* Hidden file inputs for local markdown file selection */}

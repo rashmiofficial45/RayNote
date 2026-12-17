@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Keyboard, RotateCcw } from "lucide-react";
 import {
   DEFAULT_COMMANDS, detectShortcutConflict, getStoredCommandsConfig, saveCommandsConfig,
-  splitHotkeyToKeys, type CommandRow,
+  shortcutValidationError, splitHotkeyToKeys, type CommandRow,
 } from "../lib/commandsConfig";
-import { broadcastSync, formatKeystrokeFromEvent, getKeystrokeModifierString, parseHotkey } from "../lib/settingsSync";
+import { broadcastSync, formatKeystrokeFromEvent, getKeystrokeModifierString } from "../lib/settingsSync";
 
 function HyperIcon({ size }: { size: number }) {
   return (
@@ -22,15 +22,10 @@ interface RecorderProps {
 }
 
 function validate(hotkey: string, id: string, commands: CommandRow[]) {
-  const parsed = parseHotkey(hotkey);
-  if (!parsed?.key || !(parsed.meta || parsed.ctrl || parsed.alt || parsed.hyper)) {
-    return "Include ⌘, ⌥, ⌃ or Hyper with a key.";
-  }
+  const error = shortcutValidationError(hotkey, id);
+  if (error) return error;
   const conflict = detectShortcutConflict(hotkey, id, commands);
   if (conflict) return `Already used by ${conflict.title}.`;
-  if (id !== "toggle_fullscreen" && ["✦F", "⌃⌘F"].includes(hotkey)) {
-    return "Reserved for Fullscreen.";
-  }
   return "";
 }
 
@@ -104,11 +99,8 @@ export function ShortcutRecorder({ command, label, onDismiss }: RecorderProps) {
         setModifiers(stroke.result);
         return;
       }
-      // Option can produce a dead key or a different character on macOS.
-      const physical = e.code?.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1];
       const mods = getKeystrokeModifierString(e);
-      const key = physical ?? stroke.result.slice(mods.length);
-      preview((useHyper ? "✦" : mods) + key);
+      preview(useHyper ? "✦" + stroke.result.slice(mods.length) : stroke.result);
     };
     const up = (e: KeyboardEvent) => {
       e.stopImmediatePropagation();

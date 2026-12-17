@@ -188,12 +188,14 @@ export class NoteLRUCache {
    * Updates note content and marks note as having unsaved local changes.
    * Preserves original `baseUpdatedAt` so reconciliation on reboot can detect if DB moved on.
    */
-  updateContent(id: string, content: string, preview?: string): void {
+  updateContent(id: string, content: string, preview?: string, installedRevision?: string): void {
     const entry = this.cache.get(id);
     const newByteSize = this.estimateSize(content, preview ?? entry?.preview);
     const oldByteSize = entry ? entry.byteSize : 0;
     const currentScroll = entry ? entry.scrollTop : 0;
-    const baseUpdatedAt = entry ? entry.baseUpdatedAt : new Date().toISOString();
+    // A large incoming note can evict the installed one during a pending save.
+    // A client timestamp is never a valid replacement for its SQLite revision.
+    const baseUpdatedAt = installedRevision ?? entry?.baseUpdatedAt ?? "";
 
     this.currentTotalBytes = this.currentTotalBytes - oldByteSize + newByteSize;
 

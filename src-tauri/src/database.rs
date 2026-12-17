@@ -9,6 +9,7 @@
 //! - In-Place Metadata Cache: Thread-safe RwLock<Option<Arc<Vec<NoteSummary>>>> updated in-place
 //!   on note mutations with precomputed lowercase titles, eliminating heap re-allocations on reads.
 
+pub(crate) mod recovery;
 use rusqlite::{Connection, Result, params, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, RwLock, Arc};
@@ -68,6 +69,7 @@ pub struct Note {
 /// Thread-safe database wrapper maintaining separate writer and reader connections in WAL mode,
 /// with an in-memory metadata cache for sub-millisecond search and switcher performance.
 pub struct Database {
+    db_path: PathBuf,
     pub writer: Mutex<Connection>,
     pub reader: Mutex<Connection>,
     meta_cache: RwLock<Option<Arc<Vec<NoteSummary>>>>,
@@ -106,12 +108,11 @@ pub fn extract_searchable_text(content: &str) -> String {
     }
 
     if trimmed.starts_with('{') {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Ok(value) = serde_json::from_str::<SearchNode<'_>>(trimmed) {
             let mut extracted = String::new();
             extract_text_recursive(&value, &mut extracted);
-            let cleaned = extracted.split_whitespace().collect::<Vec<_>>().join(" ");
-            if value.get("type").and_then(|v| v.as_str()) == Some("doc") || !cleaned.is_empty() {
-                return cleaned;
+            if value.kind == "doc" || !extracted.trim().is_empty() {
+                return collapse_whitespace(extracted);
             }
         }
     }
@@ -119,15 +120,41 @@ pub fn extract_searchable_text(content: &str) -> String {
     strip_markdown_and_html(trimmed)
 }
 
-fn extract_text_recursive(node: &serde_json::Value, out: &mut String) {
-    if let Some(text) = node.get("text").and_then(|t| t.as_str()) {
-        out.push_str(text);
+// Skip attributes (especially inline base64 images) and marks entirely.
+// Borrow unescaped strings from the original note for the duration of indexing.
+#[derive(Deserialize)]
+struct SearchNode<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(borrow, default)]
+    text: std::borrow::Cow<'a, str>,
+    #[serde(default)]
+    content: Vec<SearchNode<'a>>,
+}
+
+fn collapse_whitespace(mut text: String) -> String {
+    let mut space = true;
+    text.retain(|c| {
+        let duplicate = space && c.is_whitespace();
+        space = c.is_whitespace();
+        !duplicate
+    });
+    if space {
+        text.pop();
     }
-    if let Some(children) = node.get("content").and_then(|c| c.as_array()) {
-        for child in children { extract_text_recursive(child, out); }
+    if text.chars().any(|c| c != ' ' && c.is_whitespace()) {
+        return text.replace(char::is_whitespace, " ");
+    }
+    text
+}
+
+fn extract_text_recursive(node: &SearchNode<'_>, out: &mut String) {
+    out.push_str(&node.text);
+    for child in &node.content {
+        extract_text_recursive(child, out);
     }
     // Inline marks split text nodes, not words. Only structural boundaries separate text.
-    let kind = node.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let kind = node.kind.as_ref();
     if matches!(kind, "paragraph" | "heading" | "codeBlock" | "hardBreak" | "tableCell" | "tableHeader") && !out.ends_with(' ') {
         out.push(' ');
     }
@@ -140,30 +167,22 @@ pub fn extract_preview(content: &str, max_chars: usize) -> String {
     truncate_preview(&plain, max_chars)
 }
 
+/// Borrow SQLite's UTF-8 column until the cursor advances, including large bodies.
+fn row_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str> {
+    let value = row.get_ref(index)?;
+    value.as_str().map_err(|e| rusqlite::Error::FromSqlConversionFailure(
+        index, value.data_type(), Box::new(e),
+    ))
+}
+
 fn strip_markdown_and_html(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for c in s.chars() {
-        if c == '<' {
-            in_tag = true;
-            continue;
-        }
-        if c == '>' {
-            in_tag = false;
-            if !result.ends_with(' ') && !result.is_empty() {
-                result.push(' ');
-            }
-            continue;
-        }
-        if !in_tag {
-            if c != '#' && c != '*' && c != '_' && c != '`' && c != '~' && c != '>' && c != '|' {
-                result.push(c);
-            } else if !result.ends_with(' ') && !result.is_empty() {
-                result.push(' ');
-            }
-        }
-    }
-    result.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Require a complete tag, not an arbitrary '<' comparison in Markdown or code.
+    static MARKUP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?m)^[ \t]*>+|[#*_\x60~|]|(?s:<!--.*?-->)|</?[A-Za-z][\w:.-]*(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>"#,
+        ).expect("valid markup pattern")
+    });
+    collapse_whitespace(MARKUP.replace_all(s, " ").into_owned())
 }
 
 pub fn truncate_preview(s: &str, max_chars: usize) -> String {
@@ -182,7 +201,8 @@ pub fn truncate_preview(s: &str, max_chars: usize) -> String {
 /// Tokens with < 3 characters are matched as exact words to prevent massive index expansions.
 #[allow(dead_code)]
 pub fn sanitize_fts5_query(query: &str) -> String {
-    let clean = query.replace('"', " ");
+    // A decomposed diacritic must stay with its base letter before token splitting.
+    let clean = icu_normalizer::ComposingNormalizer::new_nfc().normalize(query);
     let mut tokens = Vec::new();
     for word in clean.split(|c: char| !c.is_alphanumeric() && c != '_') {
         let cleaned = word.trim();
@@ -197,44 +217,43 @@ pub fn sanitize_fts5_query(query: &str) -> String {
     tokens.join(" ")
 }
 
+fn repair_search_text(tx: &rusqlite::Transaction<'_>, table: &'static str, all: bool) -> Result<()> {
+    // A rowid scan avoids walking an index whose preview keys change as we write.
+    let mut select = tx.prepare(&format!(
+        "SELECT rowid, content FROM {table} NOT INDEXED WHERE ?1 OR instr(content, '<') > 0"
+    ))?;
+    let mut update = tx.prepare(&format!(
+        "UPDATE {table} SET search_text = ?1, preview = ?2
+         WHERE rowid = ?3 AND (?4 OR search_text IS NOT ?1)"
+    ))?;
+    let mut rows = select.query([all])?;
+    while let Some(row) = rows.next()? {
+        let text = extract_searchable_text(row_text(row, 1)?);
+        update.execute(params![text, truncate_preview(&text, 120), row.get::<_, i64>(0)?, all])?;
+    }
+    Ok(())
+}
+
+fn replace_fts_rows(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute("DELETE FROM notes_fts", [])?;
+    tx.execute(
+        "INSERT INTO notes_fts(rowid, id, title, search_text)
+         SELECT rowid, id, title, search_text FROM notes",
+        [],
+    )?;
+    Ok(())
+}
+
 impl Database {
     /// Opens writer and reader connections to `raynote.db`, applies PRAGMA optimizations,
     /// runs migrations gated by user_version, and initializes lazy in-memory caching.
     pub fn new(app_dir: PathBuf) -> Result<Self> {
-        std::fs::create_dir_all(&app_dir).ok();
         let db_path = app_dir.join("raynote.db");
-
-        // Read through SQLite so committed WAL pages are included in the migration.
-        // Publish only a complete backup; a failed migration must remain retryable.
-        if !db_path.exists() {
-            let local_legacy = app_dir.join("notefast.db");
-            let legacy_path = if local_legacy.exists() {
-                Some(local_legacy)
-            } else {
-                app_dir.parent().map(|parent| parent.join("com.notefast.app/notefast.db"))
-                    .filter(|path| path.exists())
-            };
-            if let Some(legacy_path) = legacy_path {
-                let source = Connection::open_with_flags(&legacy_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-                let staging = app_dir.join(format!("raynote-migration-{}.db", uuid::Uuid::new_v4()));
-                if let Err(error) = source.backup(rusqlite::MAIN_DB, &staging, None::<fn(_)>) {
-                    let _ = std::fs::remove_file(&staging);
-                    return Err(error);
-                }
-                if let Err(error) = std::fs::rename(&staging, &db_path) {
-                    let _ = std::fs::remove_file(&staging);
-                    return Err(rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
-                        Some(error.to_string()),
-                    ));
-                }
-            }
-        }
-
-        let mut writer = Connection::open(&db_path)?;
-
-        let _ = writer.pragma_update(None, "journal_mode", "WAL");
-        let _ = writer.pragma_update(None, "synchronous", "NORMAL");
+        let mut writer = recovery::open(&app_dir)?;
+        writer.pragma_update(None, "journal_mode", "WAL")?;
+        writer.pragma_update(None, "synchronous", "FULL")?;
+        #[cfg(target_os = "macos")]
+        writer.pragma_update(None, "fullfsync", true)?;
         let _ = writer.pragma_update(None, "cache_size", -1000);
         let _ = writer.pragma_update(None, "temp_store", "MEMORY");
         let _ = writer.pragma_update(None, "mmap_size", 0);
@@ -268,9 +287,10 @@ impl Database {
             "
         )?;
 
-        // Ensure notes_fts and triggers exist unconditionally for baseline table operations
-        writer.execute_batch(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+        // A missing trigger can leave stale rows even when the FTS and source
+        // row counts still match. Install and repair in one transaction so a
+        // failed rebuild remains detectable on the next launch.
+        const INSTALL_FTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
                 id UNINDEXED,
                 title,
                 search_text,
@@ -292,13 +312,21 @@ impl Database {
                 DELETE FROM notes_fts WHERE rowid = old.rowid;
                 INSERT INTO notes_fts(rowid, id, title, search_text)
                 VALUES (new.rowid, new.id, new.title, new.search_text);
-            END;"
-        )?;
-
-        // One-time migrations wrapped in an atomic transaction and gated by PRAGMA user_version
-        let user_version: i32 = writer
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap_or(0);
+            END;";
+        let user_version: i32 = writer.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if user_version >= 2 {
+            let tx = writer.transaction()?;
+            let missing_trigger: bool = tx.query_row(
+                "SELECT count(*) < 3 FROM sqlite_master WHERE type='trigger' AND tbl_name='notes'
+                 AND name IN ('notes_fts_ai','notes_fts_au','notes_fts_ad')",
+                [], |row| row.get(0),
+            )?;
+            tx.execute_batch(INSTALL_FTS)?;
+            if missing_trigger {
+                replace_fts_rows(&tx)?;
+            }
+            tx.commit()?;
+        }
 
         if user_version < 3 {
             let tx = writer.transaction()?;
@@ -308,57 +336,19 @@ impl Database {
                 let _ = tx.execute("ALTER TABLE notes ADD COLUMN preview TEXT NOT NULL DEFAULT ''", []);
                 let _ = tx.execute("ALTER TABLE notes ADD COLUMN search_text TEXT NOT NULL DEFAULT ''", []);
 
-                // Backfill any empty previews or search_text for existing notes
-                if let Ok(mut stmt) = tx.prepare("SELECT id, content FROM notes WHERE (search_text = '' OR search_text IS NULL OR preview = '' OR preview IS NULL) AND content != ''") {
-                    let to_update: Vec<(String, String)> = stmt.query_map([], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })
-                    .and_then(|mapped| mapped.collect::<Result<Vec<_>, _>>())
-                    .unwrap_or_default();
-
-                    for (id, content) in to_update {
-                        let st = extract_searchable_text(&content);
-                        let prev = truncate_preview(&st, 120);
-                        let _ = tx.execute("UPDATE notes SET search_text = ?1, preview = ?2 WHERE id = ?3", params![st, prev, id]);
-                    }
-                }
+                // The v4 backfill below streams all old rows after installing FTS.
             }
 
             if user_version < 2 {
                 // Drop old triggers and virtual table
-                let _ = tx.execute_batch(
+                tx.execute_batch(
                     "DROP TRIGGER IF EXISTS notes_fts_ai;
                      DROP TRIGGER IF EXISTS notes_fts_ad;
                      DROP TRIGGER IF EXISTS notes_fts_au;
                      DROP TABLE IF EXISTS notes_fts;"
-                );
-
-                // Recreate notes_fts with (id UNINDEXED, title, search_text) ONLY - preview dropped
-                tx.execute_batch(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-                         id UNINDEXED,
-                         title,
-                         search_text,
-                         tokenize='unicode61'
-                     );
-
-                     CREATE TRIGGER IF NOT EXISTS notes_fts_ai AFTER INSERT ON notes BEGIN
-                         INSERT INTO notes_fts(rowid, id, title, search_text)
-                         VALUES (new.rowid, new.id, new.title, new.search_text);
-                     END;
-
-                     CREATE TRIGGER IF NOT EXISTS notes_fts_ad AFTER DELETE ON notes BEGIN
-                         DELETE FROM notes_fts WHERE rowid = old.rowid;
-                     END;
-
-                     CREATE TRIGGER IF NOT EXISTS notes_fts_au AFTER UPDATE OF title, search_text ON notes
-                     WHEN old.title IS NOT new.title OR old.search_text IS NOT new.search_text
-                     BEGIN
-                         DELETE FROM notes_fts WHERE rowid = old.rowid;
-                         INSERT INTO notes_fts(rowid, id, title, search_text)
-                         VALUES (new.rowid, new.id, new.title, new.search_text);
-                     END;"
                 )?;
+
+                tx.execute_batch(INSTALL_FTS)?;
 
                 // Populate notes_fts once for pre-existing notes
                 tx.execute(
@@ -384,16 +374,7 @@ impl Database {
 
         if user_version < 4 {
             let tx = writer.transaction()?;
-            {
-                let mut stmt = tx.prepare("SELECT id, content FROM notes")?;
-                let mut rows = stmt.query([])?;
-                while let Some(row) = rows.next()? {
-                    let id: String = row.get(0)?;
-                    let content: String = row.get(1)?;
-                    let text = extract_searchable_text(&content);
-                    tx.execute("UPDATE notes SET search_text = ?1, preview = ?2 WHERE id = ?3", params![text, truncate_preview(&text, 120), id])?;
-                }
-            }
+            repair_search_text(&tx, "notes", true)?;
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
@@ -407,6 +388,18 @@ impl Database {
                  DROP TABLE IF EXISTS trashed_notes_fts;",
             )?;
             tx.pragma_update(None, "user_version", 6)?;
+            tx.commit()?;
+        }
+
+        if user_version < 7 {
+            let tx = writer.transaction()?;
+            // Earlier versions silently truncated Markdown following comparisons.
+            // Active updates feed FTS via its trigger. Repair Trash before restore too.
+            if user_version >= 4 {
+                repair_search_text(&tx, "notes", false)?;
+            }
+            repair_search_text(&tx, "trashed_notes", false)?;
+            tx.pragma_update(None, "user_version", 7)?;
             tx.commit()?;
         }
 
@@ -425,7 +418,9 @@ impl Database {
         let _ = reader.pragma_update(None, "query_only", "true");
         let _ = reader.pragma_update(None, "cache_size", -256);
 
+        recovery::mark_opened(&app_dir)?;
         Ok(Database {
+            db_path,
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
             meta_cache: RwLock::new(None),
@@ -448,12 +443,7 @@ impl Database {
         let fts_count: i64 = conn.query_row("SELECT COUNT(*) FROM notes_fts", [], |row| row.get(0))?;
         if notes_count != fts_count {
             let tx = conn.transaction()?;
-            tx.execute("DELETE FROM notes_fts", [])?;
-            tx.execute(
-                "INSERT INTO notes_fts(rowid, id, title, search_text)
-                 SELECT rowid, id, title, search_text FROM notes",
-                [],
-            )?;
+            replace_fts_rows(&tx)?;
             tx.commit()?;
         }
         self.search_index_checked.store(true, Ordering::Release);
@@ -464,13 +454,10 @@ impl Database {
     /// Call this after any bulk restore or import operation.
     #[allow(dead_code)]
     pub fn rebuild_fts(&self) -> Result<()> {
-        let conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute("DELETE FROM notes_fts", [])?;
-        conn.execute(
-            "INSERT INTO notes_fts(rowid, id, title, search_text)
-             SELECT rowid, id, title, search_text FROM notes",
-            [],
-        )?;
+        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        replace_fts_rows(&tx)?;
+        tx.commit()?;
         self.invalidate_cache();
         Ok(())
     }
@@ -501,10 +488,16 @@ impl Database {
             }
         }
 
+        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        // Another cold search may have populated this while we queued for the
+        // reader. Reuse its allocation instead of duplicating the entire library.
+        if let Some(cached) = self.meta_cache.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Ok(Arc::clone(cached));
+        }
+
         // Record generation BEFORE running the SQL query to prevent race conditions
         let gen_before = self.cache_gen.load(std::sync::atomic::Ordering::SeqCst);
 
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT id, title, preview, created_at, updated_at, is_pinned
              FROM notes
@@ -586,23 +579,29 @@ impl Database {
     }
 
     /// Keyset navigation for Option+Up / Option+Down across all notes in (is_pinned DESC, updated_at DESC, id ASC) order.
-    /// Uses in-memory summary cache for current note metadata to avoid reading table rows / overflow pages,
-    /// and uses prepare_cached on the reader connection for sub-millisecond index seeks.
+    /// Reuse a warm, sorted cache. Cold navigation should never load every preview.
     pub fn get_adjacent_note(&self, current_id: &str, direction: &str) -> Result<Option<String>> {
-        let all = self.get_all_notes_arc()?;
-        if all.is_empty() {
-            return Ok(None);
+        if let Some(notes) = self.meta_cache.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let target = match notes.iter().position(|n| n.id == current_id) {
+                None => 0,
+                Some(i) if direction == "prev" => (i + notes.len() - 1) % notes.len(),
+                Some(i) => (i + 1) % notes.len(),
+            };
+            return Ok(notes.get(target).map(|n| n.id.clone()));
         }
 
-        let (is_pinned, updated_at) = match all.iter().find(|n| n.id == current_id) {
-            Some(n) => (n.is_pinned as i32, n.updated_at.as_str()),
-            None => {
-                // Fall back to first note if id is not found in cache
-                return Ok(Some(all[0].id.clone()));
-            }
+        let mut reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = reader.transaction()?;
+        let current: Option<(i32, String)> = conn
+            .prepare_cached("SELECT is_pinned, updated_at FROM notes WHERE id = ?1")?
+            .query_row([current_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((is_pinned, updated_at)) = current else {
+            return conn.query_row(
+                "SELECT id FROM notes ORDER BY is_pinned DESC, updated_at DESC, id ASC LIMIT 1",
+                [], |row| row.get(0),
+            ).optional();
         };
-
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
 
         let target_id: Option<String> = if direction == "prev" {
             let mut stmt = conn.prepare_cached(
@@ -662,6 +661,32 @@ impl Database {
     /// (d) Cheaply score candidates, partition top-K via `select_nth_unstable_by`, and build SearchResult
     ///     structures ONLY for the final K results.
     pub fn search_documents(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+        self.search_documents_inner(
+            query, limit,
+            #[cfg(test)]
+            &mut SearchStageTimings::default(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn search_documents_profiled(
+        &self, query: &str, limit: usize,
+    ) -> Result<(Vec<SearchResult>, SearchStageTimings)> {
+        let started = std::time::Instant::now();
+        let mut timings = SearchStageTimings::default();
+        let results = self.search_documents_inner(query, limit, &mut timings)?;
+        timings.total_ns = started.elapsed().as_nanos() as u64;
+        Ok((results, timings))
+    }
+
+    fn search_documents_inner(
+        &self,
+        query: &str,
+        limit: usize,
+        #[cfg(test)] timings: &mut SearchStageTimings,
+    ) -> Result<Vec<SearchResult>> {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let trimmed_query = query.trim();
 
         // 1. Empty query falls back to recents directly
@@ -670,7 +695,13 @@ impl Database {
         }
 
         let norm_query = normalize_query(trimmed_query);
+        #[cfg(test)]
+        { timings.setup_ns = started.elapsed().as_nanos() as u64; }
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let all_notes = self.get_all_notes_arc()?;
+        #[cfg(test)]
+        { timings.cache_fetch_ns = started.elapsed().as_nanos() as u64; }
         let limit = limit.min(all_notes.len());
         if limit == 0 {
             return Ok(Vec::new());
@@ -709,6 +740,8 @@ impl Database {
             return Ok(matches);
         }
 
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let query_tokens = tokenize(&norm_query);
 
         struct ScoredCandidate {
@@ -719,103 +752,115 @@ impl Database {
         }
 
         let mut candidates: Vec<ScoredCandidate> = Vec::with_capacity(limit * 2);
-        let mut matched_indices: std::collections::HashSet<usize> = std::collections::HashSet::with_capacity(limit * 2);
+        let mut strong_titles = 0;
+        let mut positions = std::collections::HashMap::with_capacity(limit * 2);
+        let bonus = |note: &NoteSummary| {
+            calculate_recency_bonus(&note.updated_at) + if note.is_pinned { 15.0 } else { 0.0 }
+        };
 
         for (idx, note) in all_notes.iter().enumerate() {
             let (base_score, match_type) = score_title_match(&norm_query, &query_tokens, &note.title_lower, false);
             if base_score >= 50.0 {
-                let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                let score = base_score + pinned_bonus + recency_bonus;
+                if match_type != "partial_title" {
+                    strong_titles += 1;
+                }
+                positions.insert(idx, candidates.len());
                 candidates.push(ScoredCandidate {
                     note_idx: idx,
-                    score,
+                    score: base_score + bonus(note),
                     match_type,
                     fts_snippet: None,
                 });
-                matched_indices.insert(idx);
             }
         }
 
-        // Fuzzy pass: ONLY if exact/prefix/substring produced fewer than `limit` results
-        if candidates.len() < limit {
+        // A partial title scores below a complete body or fuzzy match. Only
+        // full title matches can satisfy the limit and skip the later passes.
+        if strong_titles < limit {
             for (idx, note) in all_notes.iter().enumerate() {
-                if matched_indices.contains(&idx) {
+                let existing = positions.get(&idx).copied();
+                if existing.is_some_and(|pos| candidates[pos].match_type != "partial_title") {
                     continue;
                 }
-                // Skip titles where no word is within 2 characters length of any query token
-                let has_length_compatible_word = query_tokens.iter().any(|q| {
-                    note.title_lower
-                        .split_whitespace()
-                        .any(|t| (q.len() as isize - t.len() as isize).abs() <= 2)
-                });
-                if !has_length_compatible_word {
-                    continue;
-                }
-
                 let (base_score, match_type) = score_title_fuzzy(&norm_query, &query_tokens, &note.title_lower);
                 if base_score >= 50.0 {
-                    let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                    let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                    let score = base_score + pinned_bonus + recency_bonus;
-                    candidates.push(ScoredCandidate {
+                    let candidate = ScoredCandidate {
                         note_idx: idx,
-                        score,
+                        score: base_score + bonus(note),
                         match_type,
                         fts_snippet: None,
-                    });
-                    matched_indices.insert(idx);
+                    };
+                    if let Some(pos) = existing {
+                        candidates[pos] = candidate;
+                    } else {
+                        positions.insert(idx, candidates.len());
+                        candidates.push(candidate);
+                    }
                 }
             }
         }
 
-        // Full-Text Search (FTS5):
-        // 1. If title matches already satisfy the requested limit, skip expensive FTS
-        //    (title matches score 500-1000, content matches score ~200, so content matches won't outrank them).
-        // 2. For single-character queries (norm_query.len() < 2), full-text body search scans
-        //    hundreds of thousands of words in SQLite and takes seconds. Single-character search is title matching.
-        // 3. sanitize_fts5_query safely appends wildcard `*` only for tokens >= 3 chars, preventing massive index scans.
-        if candidates.len() < limit && norm_query.len() >= 2 {
+        #[cfg(test)]
+        { timings.title_pass_ns = started.elapsed().as_nanos() as u64; }
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        // Keep single-byte typeahead title-only. FTS prefixes start at three letters.
+        if strong_titles < limit && norm_query.len() >= 2 {
             let clean_fts = sanitize_fts5_query(trimmed_query);
-
             if !clean_fts.is_empty() {
+                // A body result needs at least one hit in the body. Otherwise
+                // unicode61 can turn unrelated titles into "content" matches
+                // by dropping significant vowel marks. A multiword query may
+                // still span the title and the body.
+                let body_query = if clean_fts.contains(' ') {
+                    let any_token = clean_fts.replace(' ', " OR ");
+                    format!("({clean_fts}) AND search_text:({any_token})")
+                } else {
+                    format!("search_text:{clean_fts}")
+                };
                 self.ensure_search_index()?;
                 let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-                let stmt = conn.prepare(
+                let mut stmt = conn.prepare(
                     "SELECT f.id, snippet(notes_fts, 2, '', '', '…', 15), rank
                      FROM notes_fts f
                      WHERE notes_fts MATCH ?1
                      ORDER BY rank
                      LIMIT ?2",
-                );
-                if let Ok(mut prepared) = stmt {
-                    let fts_rows = prepared.query_map(params![clean_fts, (limit * 2) as i64], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?))
-                    });
-                    if let Ok(rows) = fts_rows {
-                        for r in rows.flatten() {
-                            let (fts_id, snippet, rank) = r;
-                            let fts_score = (-rank).max(0.0) * 10.0;
-                            if let Some(pos) = candidates.iter().position(|c| all_notes[c.note_idx].id == fts_id) {
-                                candidates[pos].score += fts_score + 50.0;
-                                candidates[pos].fts_snippet = Some(snippet);
-                            } else if let Some(idx) = all_notes.iter().position(|n| n.id == fts_id) {
-                                let note = &all_notes[idx];
-                                let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                                let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                                candidates.push(ScoredCandidate {
-                                    note_idx: idx,
-                                    score: 200.0 + fts_score + pinned_bonus + recency_bonus,
-                                    match_type: "content",
-                                    fts_snippet: Some(snippet),
-                                });
-                            }
+                )?;
+                let mut rows = stmt.query(params![body_query, (limit * 2) as i64])?;
+                while let Some(row) = rows.next()? {
+                    let fts_id = row_text(row, 0)?;
+                    let Some(idx) = all_notes.iter().position(|n| n.id == fts_id) else {
+                        continue;
+                    };
+                    let snippet = row.get::<_, String>(1)?;
+                    let fts_score = (-row.get::<_, f64>(2)?).max(0.0) * 10.0;
+                    let body_score = 200.0 + fts_score + bonus(&all_notes[idx]);
+                    if let Some(&pos) = positions.get(&idx) {
+                        let candidate = &mut candidates[pos];
+                        if candidate.match_type == "partial_title" {
+                            candidate.score = body_score;
+                            candidate.match_type = "content";
+                        } else {
+                            candidate.score += fts_score + 50.0;
                         }
+                        candidate.fts_snippet = Some(snippet);
+                    } else {
+                        candidates.push(ScoredCandidate {
+                            note_idx: idx,
+                            score: body_score,
+                            match_type: "content",
+                            fts_snippet: Some(snippet),
+                        });
                     }
                 }
             }
         }
 
+        #[cfg(test)]
+        { timings.fts_query_ns = started.elapsed().as_nanos() as u64; }
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         if candidates.len() > limit {
             candidates.select_nth_unstable_by(limit, |a, b| {
                 b.score
@@ -837,6 +882,10 @@ impl Database {
                 .then_with(|| all_notes[a.note_idx].id.cmp(&all_notes[b.note_idx].id))
         });
 
+        #[cfg(test)]
+        { timings.merge_sort_ns = started.elapsed().as_nanos() as u64; }
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let results: Vec<SearchResult> = candidates
             .into_iter()
             .map(|c| {
@@ -854,272 +903,58 @@ impl Database {
             })
             .collect();
 
+        #[cfg(test)]
+        { timings.snippet_build_ns = started.elapsed().as_nanos() as u64; }
         Ok(results)
     }
 
-    #[cfg(test)]
-    /// Diagnostics-instrumented version for regression tracking tests only.
-    pub fn search_documents_profiled(
+    /// Stream a single WAL snapshot, without locking the interactive reader
+    /// while writing export files. Return the snapshot size even on early stop.
+    pub fn for_each_export_note(
         &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<(Vec<SearchResult>, SearchStageTimings)> {
-        let mut timings = SearchStageTimings::default();
-        let total_start = std::time::Instant::now();
-
-        let trimmed_query = query.trim();
-
-        // 1. Empty query falls back to recents directly
-        if trimmed_query.is_empty() {
-            let res = self.get_recent_notes(limit)?;
-            timings.total_ns = total_start.elapsed().as_nanos() as u64;
-            return Ok((res, timings));
-        }
-
-        let norm_query = normalize_query(trimmed_query);
-
-        let t_cache = std::time::Instant::now();
-        let all_notes = self.get_all_notes_arc()?;
-        timings.cache_fetch_ns = t_cache.elapsed().as_nanos() as u64;
-
-        // 2. Non-empty query with no alphanumeric FTS tokens (emoji, symbols, quotes only)
-        // MUST NOT fall back to recents! Run raw title match only:
-        if norm_query.is_empty() {
-            let t_title = std::time::Instant::now();
-            let query_words: Vec<&str> = trimmed_query.split_whitespace().collect();
-            let query_lower = trimmed_query.to_lowercase();
-            let mut matches = Vec::new();
-            for note in all_notes.iter() {
-                let title_lower = note.title.to_lowercase();
-                let is_match = if query_words.len() > 1 {
-                    query_words.iter().all(|w| title_lower.contains(&w.to_lowercase()))
-                } else {
-                    title_lower.contains(&query_lower)
-                };
-
-                if is_match {
-                    let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                    let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                    matches.push(SearchResult {
-                        id: note.id.clone(),
-                        title: note.title.clone(),
-                        snippet: note.preview.clone(),
-                        score: 500.0 + pinned_bonus + recency_bonus,
-                        match_type: "title_substring".to_string(),
-                        updated_at: note.updated_at.clone(),
-                        is_pinned: note.is_pinned,
-                    });
-                    if matches.len() >= limit {
-                        break;
-                    }
-                }
-            }
-            timings.title_pass_ns = t_title.elapsed().as_nanos() as u64;
-            timings.total_ns = total_start.elapsed().as_nanos() as u64;
-            return Ok((matches, timings));
-        }
-
-        let query_tokens = tokenize(&norm_query);
-
-        struct ScoredCandidate {
-            note_idx: usize,
-            score: f64,
-            match_type: &'static str,
-            fts_snippet: Option<String>,
-        }
-
-        // Stage 1: Fast title pass (zero allocations)
-        let t_title = std::time::Instant::now();
-        let mut candidates: Vec<ScoredCandidate> = Vec::with_capacity(64);
-        let mut matched_indices: std::collections::HashSet<usize> = std::collections::HashSet::with_capacity(64);
-
-        for (idx, note) in all_notes.iter().enumerate() {
-            let (base_score, match_type) = score_title_match(&norm_query, &query_tokens, &note.title_lower, false);
-            if base_score >= 50.0 {
-                let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                let score = base_score + pinned_bonus + recency_bonus;
-                candidates.push(ScoredCandidate {
-                    note_idx: idx,
-                    score,
-                    match_type,
-                    fts_snippet: None,
-                });
-                matched_indices.insert(idx);
-            }
-        }
-
-        // Fuzzy pass: ONLY if exact/prefix/substring produced fewer than `limit` results
-        if candidates.len() < limit {
-            for (idx, note) in all_notes.iter().enumerate() {
-                if matched_indices.contains(&idx) {
-                    continue;
-                }
-                // Skip titles where no word is within 2 characters length of any query token
-                let has_length_compatible_word = query_tokens.iter().any(|q| {
-                    note.title_lower
-                        .split_whitespace()
-                        .any(|t| (q.len() as isize - t.len() as isize).abs() <= 2)
-                });
-                if !has_length_compatible_word {
-                    continue;
-                }
-
-                let (base_score, match_type) = score_title_fuzzy(&norm_query, &query_tokens, &note.title_lower);
-                if base_score >= 50.0 {
-                    let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                    let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                    let score = base_score + pinned_bonus + recency_bonus;
-                    candidates.push(ScoredCandidate {
-                        note_idx: idx,
-                        score,
-                        match_type,
-                        fts_snippet: None,
-                    });
-                    matched_indices.insert(idx);
-                }
-            }
-        }
-        timings.title_pass_ns = t_title.elapsed().as_nanos() as u64;
-
-        // Stage 2: Sub-millisecond FTS query on reader connection
-        let t_fts = std::time::Instant::now();
-        let clean_fts = sanitize_fts5_query(trimmed_query);
-        if !clean_fts.is_empty() {
-            self.ensure_search_index()?;
-            let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-            let stmt = conn.prepare(
-                "SELECT f.id, snippet(notes_fts, 2, '', '', '…', 15), rank
-                 FROM notes_fts f
-                 WHERE notes_fts MATCH ?1
-                 ORDER BY rank
-                 LIMIT 50"
-            );
-
-            if let Ok(mut prepared) = stmt {
-                let fts_rows = prepared.query_map(params![clean_fts], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, f64>(2)?,
-                    ))
-                });
-
-                if let Ok(rows) = fts_rows {
-                    for row in rows.flatten() {
-                        let (id, snippet_text, _rank) = row;
-                        if let Some(cand) = candidates.iter_mut().find(|c| all_notes[c.note_idx].id == id) {
-                            if !snippet_text.trim().is_empty()
-                                && (all_notes[cand.note_idx].preview.is_empty()
-                                    || !all_notes[cand.note_idx].preview.to_lowercase().contains(&norm_query))
-                            {
-                                cand.fts_snippet = Some(snippet_text);
-                            }
-                        } else if let Some((idx, note)) = all_notes.iter().enumerate().find(|(_, n)| n.id == id) {
-                            let pinned_bonus = if note.is_pinned { 15.0 } else { 0.0 };
-                            let recency_bonus = calculate_recency_bonus(&note.updated_at);
-                            let score = 200.0 + pinned_bonus + recency_bonus;
-                            let snippet = if !snippet_text.trim().is_empty() {
-                                Some(snippet_text)
-                            } else {
-                                None
-                            };
-                            candidates.push(ScoredCandidate {
-                                note_idx: idx,
-                                score,
-                                match_type: "content",
-                                fts_snippet: snippet,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        timings.fts_query_ns = t_fts.elapsed().as_nanos() as u64;
-
-        // Stage 3: Merge, rank, and keep top K
-        let t_sort = std::time::Instant::now();
-        if candidates.len() > limit {
-            candidates.select_nth_unstable_by(limit, |a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| all_notes[b.note_idx].is_pinned.cmp(&all_notes[a.note_idx].is_pinned))
-                    .then_with(|| all_notes[b.note_idx].updated_at.cmp(&all_notes[a.note_idx].updated_at))
-                    .then_with(|| all_notes[a.note_idx].id.cmp(&all_notes[b.note_idx].id))
-            });
-            candidates.truncate(limit);
-        }
-
-        candidates.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| all_notes[b.note_idx].is_pinned.cmp(&all_notes[a.note_idx].is_pinned))
-                .then_with(|| all_notes[b.note_idx].updated_at.cmp(&all_notes[a.note_idx].updated_at))
-                .then_with(|| all_notes[a.note_idx].id.cmp(&all_notes[b.note_idx].id))
-        });
-        timings.merge_sort_ns = t_sort.elapsed().as_nanos() as u64;
-
-        // Stage 4: Build SearchResult only for the final K
-        let t_build = std::time::Instant::now();
-        let results: Vec<SearchResult> = candidates
-            .into_iter()
-            .map(|c| {
-                let note = &all_notes[c.note_idx];
-                let snippet = c.fts_snippet.unwrap_or_else(|| note.preview.clone());
-                SearchResult {
-                    id: note.id.clone(),
-                    title: note.title.clone(),
-                    snippet,
-                    score: c.score,
-                    match_type: c.match_type.to_string(),
-                    updated_at: note.updated_at.clone(),
-                    is_pinned: note.is_pinned,
-                }
-            })
-            .collect();
-        timings.snippet_build_ns = t_build.elapsed().as_nanos() as u64;
-        timings.total_ns = total_start.elapsed().as_nanos() as u64;
-
-        Ok((results, timings))
-    }
-
-
-
-    /// Fetches all notes with full content using reader connection (used strictly for bulk export)
-    pub fn get_all_notes_with_content(&self) -> Result<Vec<Note>> {
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT id, title, content, preview, created_at, updated_at, is_pinned
-             FROM notes
-             ORDER BY is_pinned DESC, updated_at DESC"
+        mut visit: impl FnMut(usize, &str, &str) -> bool,
+    ) -> Result<usize> {
+        let mut conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-
-        let notes = stmt.query_map([], |row| {
-            Ok(Note {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                content: row.get(2)?,
-                preview: row.get(3)?,
-                created_at: row.get(4)?,
-                updated_at: row.get(5)?,
-                is_pinned: row.get::<_, i32>(6)? != 0,
-            })
-        })?.collect::<Result<Vec<_>>>()?;
-
-        Ok(notes)
+        conn.pragma_update(None, "cache_size", -256)?;
+        let tx = conn.transaction()?;
+        let total = tx.query_row("SELECT count(*) FROM notes", [], |row| row.get::<_, i64>(0))? as usize;
+        let mut stmt = tx.prepare(
+            "SELECT title, content FROM notes ORDER BY is_pinned DESC, updated_at DESC, id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut index = 0;
+        while let Some(row) = rows.next()? {
+            if !visit(index, row_text(row, 0)?, row_text(row, 1)?) {
+                break;
+            }
+            index += 1;
+        }
+        Ok(total)
     }
 
     /// Fetches ONE note's full content on demand via reader connection
     pub fn get_note(&self, id: &str) -> Result<Option<Note>> {
+        self.get_note_if_changed(id, None)
+    }
+
+    /// Always refresh metadata, including pin state. Only omit the body if
+    /// the caller already owns an unmodified copy of this exact revision.
+    pub fn get_note_if_changed(
+        &self,
+        id: &str,
+        known_updated_at: Option<&str>,
+    ) -> Result<Option<Note>> {
         let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT id, title, content, preview, created_at, updated_at, is_pinned
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, title, CASE WHEN updated_at = ?2 THEN '' ELSE content END,
+                    preview, created_at, updated_at, is_pinned
              FROM notes WHERE id = ?1"
         )?;
 
-        let mut notes = stmt.query_map(params![id], |row| {
+        let mut notes = stmt.query_map(params![id, known_updated_at], |row| {
             Ok(Note {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -1139,6 +974,10 @@ impl Database {
 
     /// Inserts a newly generated note row into SQLite and patches meta_cache in-place.
     pub fn create_note(&self, note: &Note) -> Result<()> {
+        self.create_note_with_preview(note).map(|_| ())
+    }
+
+    pub fn create_note_with_preview(&self, note: &Note) -> Result<String> {
         let search_text = extract_searchable_text(&note.content);
         let preview = if note.preview.is_empty() {
             truncate_preview(&search_text, 120)
@@ -1176,7 +1015,7 @@ impl Database {
                     id: note.id.clone(),
                     title: note.title.clone(),
                     title_lower,
-                    preview,
+                    preview: preview.clone(),
                     created_at: note.created_at.clone(),
                     updated_at: note.updated_at.clone(),
                     is_pinned: note.is_pinned,
@@ -1185,28 +1024,48 @@ impl Database {
             }
         }
 
-        Ok(())
+        Ok(preview)
     }
 
     /// Updates title, content, computed preview, search_text, and updated_at timestamp for a note in SQLite.
     /// Parses JSON AST before acquiring writer lock and patches meta_cache in-place.
     /// Returns the updated RFC3339 timestamp.
     pub fn update_note(&self, id: &str, title: &str, content: &str) -> Result<String> {
-        let now = chrono::Utc::now().to_rfc3339();
+        self.update_note_if_current(id, title, content, None)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    /// A stale revision returns Ok(None). A deleted note returns QueryReturnedNoRows.
+    /// The revision check and write share a transaction, including across processes.
+    pub fn update_note_if_current(
+        &self,
+        id: &str,
+        title: &str,
+        content: &str,
+        expected_updated_at: Option<&str>,
+    ) -> Result<Option<String>> {
         let search_text = extract_searchable_text(content);
         let preview = truncate_preview(&search_text, 120);
         let title_trimmed = title.trim();
 
-        let conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let rows_affected = conn.execute(
-                "UPDATE notes SET title = CASE WHEN length(trim(?1)) > 0 THEN ?1 ELSE title END, content = ?2, preview = ?3, search_text = ?4, updated_at = ?5 WHERE id = ?6",
-                params![title_trimmed, content, preview, search_text, now, id],
-            )?;
-            if rows_affected == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
+        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: String = tx.query_row(
+            "SELECT updated_at FROM notes WHERE id = ?1", [id], |row| row.get(0),
+        )?;
+        if expected_updated_at.is_some_and(|expected| expected != current) {
+            return Ok(None);
         }
+        let timestamp = chrono::Utc::now();
+        let mut now = timestamp.to_rfc3339();
+        if now == current {
+            now = (timestamp + chrono::Duration::nanoseconds(1)).to_rfc3339();
+        }
+        tx.execute(
+            "UPDATE notes SET title = CASE WHEN length(trim(?1)) > 0 THEN ?1 ELSE title END, content = ?2, preview = ?3, search_text = ?4, updated_at = ?5 WHERE id = ?6",
+            params![title_trimmed, content, preview, search_text, now, id],
+        )?;
+        tx.commit()?;
 
         // Bump cache generation and patch cache in-place inside the SAME write lock critical section
         if let Ok(mut lock) = self.meta_cache.write() {
@@ -1237,7 +1096,7 @@ impl Database {
             }
         }
 
-        Ok(now)
+        Ok(Some(now))
     }
 
     /// Moves a note into Trash atomically. The active table's triggers remove it from search.
@@ -1371,3 +1230,6 @@ impl Database {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod regressions;

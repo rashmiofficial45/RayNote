@@ -28,6 +28,17 @@ it('aborts Settings export when the editor owner rejects saving',async()=>{
  const button=Array.from(host.querySelectorAll('button')).find(b=>b.textContent?.trim()==='Export Markdown')!;
  await act(async()=>button.click());expect(exported).not.toHaveBeenCalled();expect(host.textContent).toContain('Export failed');
 });
+it('shows the attachment error returned by bulk export', async () => {
+  localStorage.setItem('notefast_settings_active_pane', 'storage');
+  vi.mocked(requestEditorFlush).mockResolvedValue(undefined);
+  const reason = 'Could not export note 2. An embedded image is unreadable.';
+  vi.spyOn(db, 'exportAllNotesFromDb').mockRejectedValue(reason);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await act(async () => root.render(<SettingsApp />));
+  const button = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Export Markdown')!;
+  await act(async () => button.click());
+  expect(host.textContent).toContain(reason);
+});
 it('keeps a rejected global shortcut enable disabled in UI and storage',async()=>{
  localStorage.setItem('notefast_settings_active_pane','commands');localStorage.setItem('notefast_commands_config',JSON.stringify([{id:'toggle',enabled:false}]));
  let reject!:(error:Error)=>void;vi.mocked(invoke).mockImplementation(cmd=>cmd==='set_toggle_shortcut'?new Promise((_r,rej)=>{reject=rej}):Promise.resolve());

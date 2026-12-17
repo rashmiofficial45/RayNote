@@ -429,11 +429,13 @@ fn test_get_adjacent_note_keyset_navigation() {
     };
 
     // 1. Test via in-memory cache path
+    db.get_all_notes_arc().unwrap();
     test_navigation_cycles(&db, "In-Memory Cache");
 
     // 2. Invalidate cache to test SQLite keyset fallback path directly
     db.invalidate_cache();
     test_navigation_cycles(&db, "SQLite Keyset Reader Fallback");
+    assert!(db.meta_cache.read().unwrap().is_none());
 
     // 3. Single-note DB: delete 4 notes, leave only "p1"
     for id in &["u_a", "u_b", "u_c", "u_d"] {
@@ -663,7 +665,7 @@ fn test_database_search_lifecycle() {
     assert!(deleted_search.is_empty());
 
     assert!(db.get_note(&note_id).unwrap().is_none());
-    assert!(db.get_all_notes_with_content().unwrap().is_empty());
+    assert_eq!(db.for_each_export_note(|_, _, _| panic!("exported trash")).unwrap(), 0);
     // Simulate a v5 database containing the former Trash body index.
     db.writer.lock().unwrap().execute_batch(
         "CREATE VIRTUAL TABLE trashed_notes_fts USING fts5(title, search_text, content='trashed_notes');

@@ -210,4 +210,33 @@ describe("CommandPalette Notes Search Integration", () => {
     act(() => rows[0].dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 60, bubbles: true })));
     expect(list.scrollTop).toBe(20);
   });
+
+  it("runs a formatting alias after composition, never during it", () => {
+    localStorage.setItem("notefast_command_aliases", JSON.stringify({ bold: "zzxbold" }));
+    const onEditorCommand = vi.fn(), onClose = vi.fn();
+    try {
+      act(() => root.render(
+        <CommandPalette isOpen notes={mockNotes} activeNoteId="note-1" zoomLevel={1}
+          onEditorCommand={onEditorCommand} onClose={onClose}
+          onNewNote={vi.fn()} onDuplicateNote={vi.fn()} onSelectNote={vi.fn()}
+          onDeleteNote={vi.fn()} onTogglePin={vi.fn()} onGoBack={vi.fn()} onGoForward={vi.fn()} />
+      ));
+      const input = container.querySelector("input")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, "zzxbold");
+        input.dispatchEvent(new Event("change", { bubbles:true }));
+      });
+      expect(container.querySelector(".command-item-label")?.textContent).toBe("Bold");
+      const enter = (isComposing: boolean) => act(() => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key:"Enter", bubbles:true, isComposing }));
+      });
+      enter(true);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onEditorCommand).not.toHaveBeenCalled();
+      enter(false);
+      expect(onEditorCommand).toHaveBeenCalledExactlyOnceWith("bold");
+    } finally {
+      localStorage.removeItem("notefast_command_aliases");
+    }
+  });
 });

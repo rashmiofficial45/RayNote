@@ -11,7 +11,7 @@ import {
   findBlockAtPos,
 } from "../extensions/BlockSelection";
 import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
-import { matchesEvent } from "../lib/settingsSync";
+import { isHyperActive, matchesEvent } from "../lib/settingsSync";
 import { getStoredCommandsConfig, DEFAULT_COMMANDS } from "../lib/commandsConfig";
 
 function editLink(editor: Editor) {
@@ -45,7 +45,7 @@ function toggleTaskOrExitCode(editor: Editor) {
   return false;
 }
 
-const DYNAMIC_EDITOR_ACTIONS: Record<string, (editor: any) => boolean | void> = {
+const DYNAMIC_EDITOR_ACTIONS: Record<string, (editor: Editor) => boolean> = {
   link: editLink,
   paragraph: (editor) => editor.commands.setParagraph(),
   toggle_task: toggleTaskOrExitCode,
@@ -69,100 +69,87 @@ const DYNAMIC_EDITOR_ACTIONS: Record<string, (editor: any) => boolean | void> = 
   select_all: (editor) => editor.commands.selectAll(),
 };
 
+export function runEditorCommand(editor: Editor, id: string) {
+  if (!editor.isEditable || editor.isDestroyed || !Object.prototype.hasOwnProperty.call(DYNAMIC_EDITOR_ACTIONS, id)) return false;
+  editor.commands.focus(undefined, { scrollIntoView: false });
+  return DYNAMIC_EDITOR_ACTIONS[id](editor);
+}
+
+// Alternatives are available only while the command retains its original binding.
+// These include TipTap's own defaults, which otherwise run after this plugin.
+const ALTERNATE_KEYS: Record<string, string[]> = {
+  link: ["⇧⌘K"],
+  paragraph: ["⇧⌘0"],
+  heading1: ["⇧⌘1"],
+  heading2: ["⇧⌘2"],
+  heading3: ["⇧⌘3"],
+  bullet_list: ["⌥⌘8"],
+  ordered_list: ["⌥⌘7"],
+  checklist: ["⌥⌘9", "⇧⌘T"],
+  strike: ["⇧⌘S"],
+  blockquote: ["⇧⌘.", "⌥⌘."],
+  code_block: ["⇧⌘C"],
+  divider: ["⌥⌘-", "⇧⌘-", "⌘_"],
+  redo: ["⌘Y"],
+  toggle_task: ["⌥↵"],
+};
+
+const editorDefaults = DEFAULT_COMMANDS.filter(command => DYNAMIC_EDITOR_ACTIONS[command.id]);
+
+// TipTap registers addKeyboardShortcuts before the same extension's plugins.
+// Resolve user bindings before both the structural keymap and BlockSelection.
+const ConfiguredShortcuts = Extension.create({
+  name: "configuredShortcuts",
+  priority: 1101,
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+    return [new Plugin({
+      key: new PluginKey("dynamicShortcutsPlugin"),
+      props: {
+        handleKeyDown(_view, event) {
+          if (event.isComposing || event.keyCode === 229 || (!event.metaKey && !event.ctrlKey && !event.altKey && !isHyperActive(event))) {
+            return false;
+          }
+          const config = getStoredCommandsConfig();
+
+          // A reassigned chord wins over the original command, even if the latter is disabled.
+          for (const { id, hotkey, enabled } of config) {
+            const action = DYNAMIC_EDITOR_ACTIONS[id];
+            if (!action || !enabled || hotkey === "---" || !matchesEvent(event, hotkey)) continue;
+            // Preserve progressive selection (current block, then document) on the stock binding.
+            if (id === "select_all" && hotkey === "⌘A") return false;
+            const handled = action(editor);
+            // Leave the stock ⌘Return hard break intact in paragraphs. A custom
+            // binding must never trigger an unrelated built-in command instead.
+            return handled || id !== "toggle_task" || hotkey !== "⌘↵";
+          }
+
+          for (const { id, hotkey } of editorDefaults) {
+            // An unmatched original binding must not fall through to StarterKit.
+            if (hotkey !== "---" && matchesEvent(event, hotkey)) return true;
+            if (!ALTERNATE_KEYS[id]?.some(key => matchesEvent(event, key))) continue;
+            const command = config.find(row => row.id === id);
+            if (!command?.enabled || command.hotkey !== hotkey) return true;
+            if (id === "toggle_task" && !editor.isActive("taskItem")) return false;
+            return DYNAMIC_EDITOR_ACTIONS[id](editor);
+          }
+          return false;
+        },
+      },
+    })];
+  },
+});
+
 export const ShortcutsExtension = Extension.create({
   name: "shortcutsExtension",
   priority: 1000,
 
-  addProseMirrorPlugins() {
-    const editor = this.editor;
-    return [
-      new Plugin({
-        key: new PluginKey("dynamicShortcutsPlugin"),
-        props: {
-          handleKeyDown(_view, event) {
-            const config = getStoredCommandsConfig();
-
-            // 1. Check if event matches ANY active dynamic command
-            for (const [actionId, actionFn] of Object.entries(DYNAMIC_EDITOR_ACTIONS)) {
-              const cmd = config.find((c) => c.id === actionId);
-              if (cmd && cmd.enabled !== false && cmd.hotkey && !(actionId === "divider" && cmd.hotkey === "---")) {
-                if (matchesEvent(event, cmd.hotkey)) {
-                  const handled = actionFn(editor);
-                  return actionId !== "toggle_task" || handled !== false;
-                }
-              }
-            }
-
-            // 2. Check if event matches a DEFAULT shortcut of an action that has been remapped or disabled
-            for (const [actionId] of Object.entries(DYNAMIC_EDITOR_ACTIONS)) {
-              const defaultCmd = DEFAULT_COMMANDS.find((c) => c.id === actionId);
-              if (!defaultCmd?.hotkey || (actionId === "divider" && defaultCmd.hotkey === "---")) continue;
-
-              const activeCmd = config.find((c) => c.id === actionId);
-              const isRemappedOrDisabled =
-                activeCmd && (activeCmd.enabled === false || activeCmd.hotkey !== defaultCmd.hotkey);
-
-              if (isRemappedOrDisabled && matchesEvent(event, defaultCmd.hotkey)) {
-                // Deactivate the old default binding
-                return true;
-              }
-            }
-
-            return false;
-          },
-        },
-      }),
-    ];
+  addExtensions() {
+    return [ConfiguredShortcuts];
   },
 
   addKeyboardShortcuts() {
     return {
-      // Headings
-      "Mod-Alt-1": () => smartToggleBlockFormat(this.editor, "heading1"),
-      "Mod-Shift-1": () => smartToggleBlockFormat(this.editor, "heading1"),
-      "Mod-Alt-2": () => smartToggleBlockFormat(this.editor, "heading2"),
-      "Mod-Shift-2": () => smartToggleBlockFormat(this.editor, "heading2"),
-      "Mod-Alt-3": () => smartToggleBlockFormat(this.editor, "heading3"),
-      "Mod-Shift-3": () => smartToggleBlockFormat(this.editor, "heading3"),
-      "Mod-Alt-0": () => this.editor.commands.setParagraph(),
-      "Mod-Shift-0": () => this.editor.commands.setParagraph(),
-
-      // Lists & Tasks
-      "Mod-Shift-8": () => smartToggleBlockFormat(this.editor, "bulletList"),
-      "Mod-Alt-8": () => smartToggleBlockFormat(this.editor, "bulletList"),
-      "Mod-Shift-7": () => smartToggleBlockFormat(this.editor, "orderedList"),
-      "Mod-Alt-7": () => smartToggleBlockFormat(this.editor, "orderedList"),
-      "Mod-Shift-9": () => smartToggleBlockFormat(this.editor, "taskList"),
-      "Mod-Alt-9": () => smartToggleBlockFormat(this.editor, "taskList"),
-      "Mod-Shift-t": () => smartToggleBlockFormat(this.editor, "taskList"),
-      "Mod-Shift-T": () => smartToggleBlockFormat(this.editor, "taskList"),
-
-      // Formatting
-      "Mod-b": () => smartToggleMark(this.editor, "bold"),
-      "Mod-B": () => smartToggleMark(this.editor, "bold"),
-      "Mod-i": () => smartToggleMark(this.editor, "italic"),
-      "Mod-I": () => smartToggleMark(this.editor, "italic"),
-      "Mod-u": () => smartToggleMark(this.editor, "underline"),
-      "Mod-U": () => smartToggleMark(this.editor, "underline"),
-      "Mod-Shift-x": () => smartToggleMark(this.editor, "strike"),
-      "Mod-Shift-X": () => smartToggleMark(this.editor, "strike"),
-      "Mod-Shift-s": () => smartToggleMark(this.editor, "strike"),
-      "Mod-Shift-S": () => smartToggleMark(this.editor, "strike"),
-      "Mod-e": () => smartToggleMark(this.editor, "code"),
-      "Mod-E": () => smartToggleMark(this.editor, "code"),
-      "Mod-Shift-h": () => smartToggleMark(this.editor, "highlight"),
-      "Mod-Shift-H": () => smartToggleMark(this.editor, "highlight"),
-      "Mod-Shift-b": () => smartToggleBlockFormat(this.editor, "blockquote"),
-      "Mod-Shift-B": () => smartToggleBlockFormat(this.editor, "blockquote"),
-      "Mod-Shift-.": () => smartToggleBlockFormat(this.editor, "blockquote"),
-      "Mod-Alt-.": () => smartToggleBlockFormat(this.editor, "blockquote"),
-      "Mod-Alt-c": () => smartToggleBlockFormat(this.editor, "codeBlock"),
-      "Mod-Shift-c": () => smartToggleBlockFormat(this.editor, "codeBlock"),
-      "Mod-Shift-C": () => smartToggleBlockFormat(this.editor, "codeBlock"),
-      "Mod-Alt--": () => this.editor.commands.setHorizontalRule(),
-      "Mod-Shift--": () => this.editor.commands.setHorizontalRule(),
-      "Mod-_": () => this.editor.commands.setHorizontalRule(),
-
       ArrowRight: () => {
         const { selection } = this.editor.state;
         if (!(selection instanceof TextSelection) || !selection.empty ||
@@ -171,36 +158,12 @@ export const ShortcutsExtension = Extension.create({
         return this.editor.commands.unsetCode();
       },
 
-      "Mod-l": () => editLink(this.editor),
-      "Mod-Shift-k": () => editLink(this.editor),
-      "Mod-Enter": () => toggleTaskOrExitCode(this.editor),
       "Shift-Enter": () => {
         if (this.editor.isActive("codeBlock")) {
           return this.editor.commands.exitCode();
         }
         return false;
       },
-      "Alt-Enter": () => {
-        if (this.editor.isActive("taskItem")) {
-          const { state, dispatch } = this.editor.view;
-          const { $from } = state.selection;
-          for (let d = $from.depth; d > 0; d--) {
-            const node = $from.node(d);
-            if (node.type.name === "taskItem") {
-              const pos = $from.before(d);
-              dispatch(
-                state.tr.setNodeMarkup(pos, undefined, {
-                  ...node.attrs,
-                  checked: !node.attrs.checked,
-                })
-              );
-              return true;
-            }
-          }
-        }
-        return false;
-      },
-
       // Tab and Shift-Tab handling
       Tab: () => {
         if (this.editor.isActive("taskItem")) {

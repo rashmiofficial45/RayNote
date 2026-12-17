@@ -1,5 +1,6 @@
 import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
-import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../lib/storage";
+import { togglePreference } from "../lib/preferenceCommands";
+import { safeLocalStorageGetItem } from "../lib/storage";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, lazy, Suspense } from "react";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from "../editor/textHighlight";
 import { NoteSummary, hideWindow, quitApp, openSettingsWindow } from "../lib/db";
@@ -68,7 +69,8 @@ export interface CommandPaletteProps {
   onClose: () => void;
   notes: NoteSummary[];
   activeNoteId: string | null;
-  initialView?: "actions" | "settings";
+  initialView?: PaletteView;
+  onEditorCommand?: (id: string) => void;
   zoomLevel: number;
   onNewNote: () => void;
   onDuplicateNote: () => void;
@@ -101,7 +103,7 @@ export interface CommandPaletteProps {
   onHighlight?: (options: { color?: string; style?: string } | null) => void;
 }
 
-type PaletteView = "actions" | "settings" | "sub_appearance" | "sub_accents" | "sub_fonts" | "sub_zoom" | "sub_highlight";
+export type PaletteView = "actions" | "settings" | "sub_appearance" | "sub_accents" | "sub_fonts" | "sub_zoom" | "sub_highlight";
 
 export interface ActionItem {
   id: string;
@@ -152,6 +154,7 @@ export function CommandPalette({
   onOpenTrash,
   onOpenSmartSearch,
   onHighlight,
+  onEditorCommand,
 }: CommandPaletteProps) {
   const [search, setSearch] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -239,28 +242,9 @@ export function CommandPalette({
     onClose();
   };
 
-  const handleToggleEscLosesFocus = () => {
-    const val = !escLosesFocus;
-    setEscLosesFocus(val);
-    safeLocalStorageSetItem("notefast_esc_loses_focus", val ? "true" : "false");
-    broadcastSync({ type: "esc_loses_focus", value: val });
-    onShowToast?.(
-      val
-        ? "Escape key will now drop focus (not hide)"
-        : "Escape key will now hide Notes window"
-    );
-    onClose();
-  };
-
-  const handleToggleMenuBar = () => {
-    const val = !showMenuBar;
-    setShowMenuBar(val);
-    safeLocalStorageSetItem("notefast_show_menubar", val ? "true" : "false");
-    broadcastSync({ type: "menu_bar", value: val });
-    invoke("set_menu_bar_visible", { visible: val }).catch(console.error);
-    onShowToast?.(
-      val ? "Menu bar toggle button enabled" : "Menu bar toggle button disabled"
-    );
+  const handlePreference = (id: Parameters<typeof togglePreference>[0]) => {
+    const message = togglePreference(id);
+    onShowToast?.(message, id === "toggle-smooth-caret" ? <Sparkles size={14} /> : undefined);
     onClose();
   };
 
@@ -471,7 +455,7 @@ export function CommandPalette({
       badge: escLosesFocus ? "Lose Focus" : "Hide",
       icon: <Keyboard size={14} />,
       keywords: ["escape", "esc", "focus", "lose focus", "hide", "blur"],
-      action: handleToggleEscLosesFocus,
+      action: () => handlePreference("toggle-esc-loses-focus"),
     },
     {
       id: "toggle-menu-bar",
@@ -480,7 +464,7 @@ export function CommandPalette({
       badge: showMenuBar ? "Visible" : "Hidden",
       icon: <Sliders size={14} />,
       keywords: ["menu bar", "status bar", "tray", "icon", "toggle", "macos", "menubar"],
-      action: handleToggleMenuBar,
+      action: () => handlePreference("toggle-menu-bar"),
     },
     {
       id: "toggle-smooth-caret",
@@ -489,20 +473,7 @@ export function CommandPalette({
       badge: (typeof window !== "undefined" && safeLocalStorageGetItem("notefast_smooth_caret") === "false") ? "OFF" : "ON",
       icon: <Sparkles size={14} />,
       keywords: ["cursor", "caret", "smooth", "animation", "vscode", "typing"],
-      action: () => {
-        const current = safeLocalStorageGetItem("notefast_smooth_caret") !== "false";
-        const next = !current;
-        safeLocalStorageSetItem("notefast_smooth_caret", String(next));
-        document.documentElement.dataset.smoothCaret = String(next);
-        window.dispatchEvent(
-          new CustomEvent("notefast_toggle_smooth_caret", { detail: { enabled: next } })
-        );
-        onShowToast?.(
-          next ? "Smooth Caret Animation Enabled" : "Smooth Caret Animation Disabled",
-          <Sparkles size={14} />
-        );
-        onClose();
-      },
+      action: () => handlePreference("toggle-smooth-caret"),
     },
     {
       id: "open-finder-storage",
@@ -840,6 +811,27 @@ export function CommandPalette({
     },
   ];
 
+  // Keep the unfiltered palette unchanged. Aliases use the same editor actions
+  // as keyboard shortcuts and preserve the selection when the palette closes.
+  if (search.trim()) {
+    for (const command of commandsConfig) {
+      if (!aliases[command.id] || !command.enabled ||
+          (command.category !== "formatting" && command.category !== "editing")) continue;
+      actions.push({
+        id: command.id,
+        label: command.title,
+        category: command.category === "formatting" ? "Formatting" : "Editing",
+        icon: <Type size={14} />,
+        shortcut: getShortcut(command.id, command.hotkey),
+        disabled: !onEditorCommand,
+        action: () => {
+          onClose();
+          onEditorCommand?.(command.id);
+        },
+      });
+    }
+  }
+
   // Filtering with Alias Support and Prioritization
   const filterList = (list: ActionItem[]) => {
     const q = search.toLowerCase().trim();
@@ -1002,6 +994,7 @@ export function CommandPalette({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -1014,7 +1007,7 @@ export function CommandPalette({
         }
         return;
       }
-      if (e.key === "Tab" || ((e.metaKey || e.ctrlKey) && (e.key === "p" || e.key === "P"))) {
+      if (e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
         onClose();

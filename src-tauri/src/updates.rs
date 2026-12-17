@@ -258,6 +258,17 @@ pub fn install_ready(app: &AppHandle) -> bool {
         };
         (candidate, bytes)
     };
+    // Called only after the editor has acknowledged the final save.
+    let db = app.state::<std::sync::Arc<crate::database::Database>>();
+    let writer = db.writer.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(error) = crate::database::recovery::checkpoint(&writer) {
+        eprintln!("RayNote upgrade backup failed: {error}");
+        drop(writer);
+        updates.set(app, UpdateState::Failed(
+            "Update canceled. RayNote couldn't verify a backup of your notes. Check free space and folder permissions, then try again.",
+        ));
+        return false;
+    }
     if let Err(error) = candidate.install(bytes) {
         eprintln!("RayNote update installation failed: {error}");
         updates.set(app, UpdateState::Failed(INSTALL_ERROR));

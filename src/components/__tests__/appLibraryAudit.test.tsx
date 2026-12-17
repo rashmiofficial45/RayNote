@@ -89,6 +89,7 @@ describe('App library and selection regressions', () => {
     expect(localStorage.getItem('notefast_active_note_content')).toBeNull();
   });
   it('drains dirty editor writes before deleting its row and marks it discarded for switching', async () => {
+    const discard = vi.spyOn(db, 'discardEditorNote');
     const one = summary('one'); const two = summary('two');
     vi.spyOn(db, 'getRecentNotes').mockResolvedValue([one, two]);
     vi.spyOn(db, 'getNote').mockImplementation(async id => ({ ...summary(id), content: 'body' }));
@@ -103,7 +104,8 @@ describe('App library and selection regressions', () => {
     expect(deleted).not.toHaveBeenCalled();
     await act(async () => { finishFlush(); });
     expect(deleted).toHaveBeenCalledWith('one');
-    expect(state.editor.discardedNoteId).toBe('one');
+    expect(discard).toHaveBeenCalledWith('one');
+    expect(deleted.mock.invocationCallOrder[0]).toBeLessThan(discard.mock.invocationCallOrder[0]);
     expect(state.editor.noteId).toBe('two');
   });
 

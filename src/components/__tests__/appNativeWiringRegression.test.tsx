@@ -178,3 +178,66 @@ describe('App native wiring and Escape precedence', () => {
     expect(host.querySelector<HTMLInputElement>('.command-search input')?.placeholder).toBe('Search commands & settings…');
   });
 });
+
+describe('File import paths', () => {
+  const selectFile = async (input: HTMLInputElement, file: File) => {
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+  };
+  const mockInsert = () => vi.spyOn(db, 'createNoteWithContent').mockImplementation(async (title, content) => ({
+    id: 'imported', title, content, created_at: '2026-01-01', updated_at: '2026-01-02',
+    preview: 'The complete note preview', is_pinned: false,
+  }));
+
+  it.each([0, 1])('uses the real row title and revision from file picker %s', async index => {
+    const insert = mockInsert();
+    await act(async () => root.render(<App />));
+    const file = new File(['---\ntitle: "Sarah\'s Schedule"\n---\nOther text'], 'notes.md');
+    await selectFile(host.querySelectorAll<HTMLInputElement>('input[type=file]')[index], file);
+    if (index) {
+      await act(async () => { await import('../MarkdownViewerModal'); });
+      expect(host.querySelector('.md-viewer-title')?.textContent).toBe("Sarah's Schedule");
+      expect(insert).not.toHaveBeenCalled();
+      await act(async () => host.querySelector<HTMLButtonElement>('.md-viewer-footer-cta')!.click());
+    }
+    expect(insert).toHaveBeenCalledOnce();
+    expect(insert.mock.calls[0][0]).toBe("Sarah's Schedule");
+    expect(JSON.parse(insert.mock.calls[0][1]).content[0].content[0].text).toBe("Sarah's Schedule");
+    expect(noteCache.peek('imported')).toMatchObject({ title: "Sarah's Schedule", baseUpdatedAt: '2026-01-02' });
+  });
+
+  it('previews literal text and keeps the source open on failed insert', async () => {
+    const text = 'Sample <draft> text\n**literal**';
+    const insert = mockInsert().mockRejectedValueOnce(new Error('Write failed'));
+    const create = vi.spyOn(db, 'createNote');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => root.render(<App />));
+    create.mockClear();
+    await selectFile(host.querySelectorAll<HTMLInputElement>('input[type=file]')[1], new File([text], 'literal.TXT'));
+    await act(async () => { await import('../MarkdownViewerModal'); });
+    expect(host.querySelector('.md-viewer-rendered')?.textContent).toBe(text);
+    expect(host.querySelector('.md-viewer-title')?.textContent).toBe('Sample <draft> text');
+    await act(async () => host.querySelector<HTMLButtonElement>('.md-viewer-footer-cta')!.click());
+    expect(create).not.toHaveBeenCalled();
+    expect(insert).toHaveBeenCalledOnce();
+    expect(host.querySelector('.md-viewer-rendered')?.textContent).toBe(text);
+    expect(noteCache.has('imported')).toBe(false);
+  });
+
+  it('waits for an explicit file selection and rejects missing images before writing', async () => {
+    const insert = mockInsert();
+    await act(async () => root.render(<App />));
+    const file = new File(['# Image\n\n![A](attachments/figure.png)'], 'figure.md');
+    await selectFile(host.querySelectorAll<HTMLInputElement>('input[type=file]')[0], file);
+    const picker = host.querySelector<HTMLInputElement>('.drop-prompt-modal input[accept="image/*"]')!;
+    expect(host.querySelector('.drop-prompt-modal input[webkitdirectory]')).not.toBeNull();
+    expect(insert).not.toHaveBeenCalled();
+    await selectFile(picker, new File(['fake'], 'wrong.png', { type: 'image/png' }));
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('figure.png');
+    expect(insert).not.toHaveBeenCalled();
+    await selectFile(picker, new File(['example'], 'figure.png', { type: 'image/png' }));
+    await act(async () => { await vi.waitFor(() => expect(insert).toHaveBeenCalledOnce()); });
+    expect(insert.mock.calls[0][1]).toContain('data:image/png;base64,ZXhhbXBsZQ==');
+    expect(host.querySelector('.drop-prompt-modal')).toBeNull();
+  });
+});

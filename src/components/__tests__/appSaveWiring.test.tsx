@@ -50,7 +50,64 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
+
+  it.each(["editor", "margin", "switch before read", "switch during decode", "round trip", "locked"])(
+    "inserts a dropped PNG once, only in its original editable session (%s)",
+    async scenario => {
+      const notes = ["alpha", "bravo"].map(id => ({
+        id, title: id, preview: id, is_pinned: false, created_at: "2026-01-01", updated_at: "2026-01-01",
+        content: JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: id }] }] }),
+      }));
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "get_all_notes" || command === "get_recent_notes") return notes;
+        if (command === "get_note") return notes.find(note => note.id === (args as { id: string }).id);
+        if (command === "update_note") return "2026-01-02";
+      });
+      const reads: Array<() => void> = [];
+      const decodes: Array<() => void> = [];
+      vi.stubGlobal("FileReader", class {
+        result = "data:image/png;base64,iVBORw0KGgo=";
+        onload!: () => void;
+        readAsDataURL() { reads.push(() => this.onload()); }
+      });
+      vi.stubGlobal("Image", class {
+        naturalWidth = 120;
+        onload!: () => void;
+        set src(_url: string) { decodes.push(() => this.onload()); }
+      });
+      await act(async () => root.render(<App />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      const editor: TiptapEditor = Reflect.get(window, "__RAYNOTE_EDITOR__");
+      expect(editor.getText()).toBe("alpha");
+      vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 1, inside: 0 });
+      if (scenario === "locked") act(() => { editor.setEditable(false); });
+      const file = new File(["png"], "cover.png", { type: "image/png" });
+      const event = new MouseEvent("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: { files: [file], getData: () => "" } });
+      const target = scenario === "margin" ? container.querySelector("[data-scroll-container]")! : editor.view.dom;
+      act(() => { target.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(reads).toHaveLength(scenario === "locked" ? 0 : 1);
+      const switchTo = async (id: string) => {
+        await act(async () => { await Reflect.get(window, "__RAYNOTE_SELECT_NOTE__")(id); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+        expect(editor.getText()).toBe(id);
+      };
+      if (scenario === "switch before read") await switchTo("bravo");
+      act(() => { reads.forEach(read => read()); });
+      if (scenario === "switch during decode" || scenario === "round trip") await switchTo("bravo");
+      if (scenario === "round trip") await switchTo("alpha");
+      act(() => { decodes.forEach(decode => decode()); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+      const inserted = scenario === "editor" || scenario === "margin";
+      expect(editor.getJSON().content?.filter(node => node.type === "image")).toHaveLength(inserted ? 1 : 0);
+      const updates = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "update_note");
+      expect(updates).toHaveLength(inserted ? 1 : 0);
+      if (inserted) expect(updates[0][1]).toMatchObject({ id: "alpha", content: expect.stringContaining("cover.png") });
+    }
+  );
 
   it("locks only the current note from the page menu and blocks document transactions until unlocked", async () => {
     const lockedId = "read-only-note";

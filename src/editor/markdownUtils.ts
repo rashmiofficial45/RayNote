@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { noteContentToMarkdown } from "../lib/utils";
+import { noteContentToMarkdown, splitFrontmatter } from "../lib/utils";
 import type { Slice } from "@tiptap/pm/model";
 import type { Editor } from "@tiptap/core";
 
@@ -38,6 +38,11 @@ export function isMarkdownContent(text: string): boolean {
   return patterns.some((p) => p.test(text));
 }
 
+// Filenames and YAML scalars are data, not embedded Markdown/HTML.
+function literalHeading(text: string) {
+  return text.replace(/[\r\n]+/g, " ").replace(/[\\*_`~#\[\]<>&]/g, "\\$&");
+}
+
 /**
  * Ensures the first content line of a Markdown document is formatted as a Heading 1 (# Title).
  * - Extracts and converts frontmatter `title: ...` into an H1 if present.
@@ -48,30 +53,16 @@ export function isMarkdownContent(text: string): boolean {
  */
 export function ensureFirstLineHeading(md: string, fallbackTitle?: string): string {
   if (!md || !md.trim()) {
-    return fallbackTitle ? `# ${fallbackTitle}\n` : "";
+    return fallbackTitle ? `# ${literalHeading(fallbackTitle)}\n` : "";
   }
 
-  let text = md.trim();
-
-  // 1. Handle YAML frontmatter: --- ... ---
-  const frontmatterRegex = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
-  const match = text.match(frontmatterRegex);
-  let frontmatterTitle: string | null = null;
-  if (match) {
-    const yaml = match[1];
-    const titleMatch = yaml.match(/(?:^|\n)\s*title\s*:\s*["']?([^"'\r\n]+)["']?/i);
-    if (titleMatch) {
-      frontmatterTitle = titleMatch[1].trim();
-    }
-    // Remove frontmatter from the body
-    text = text.slice(match[0].length).trim();
-  }
-
+  const { body, title: frontmatterTitle } = splitFrontmatter(md);
+  const text = body.trim();
   if (frontmatterTitle) {
     if (/^#\s+/.test(text)) {
       return text;
     }
-    return `# ${frontmatterTitle}\n\n${text}`;
+    return `# ${literalHeading(frontmatterTitle)}\n\n${text}`;
   }
 
   // 2. If it already starts with H1: e.g. '# Title'
@@ -79,46 +70,29 @@ export function ensureFirstLineHeading(md: string, fallbackTitle?: string): stri
     return text;
   }
 
-  // Check Setext H1: 'Title\n==='
-  const firstBlock = text.split(/\r?\n\r?\n/)[0] || "";
-  if (/^.+\r?\n={3,}\s*$/m.test(firstBlock)) {
-    return text;
-  }
+  // Only inspect the opening lines. Splitting a long document into a second
+  // array of paragraphs and then another of lines is unnecessary for a title.
+  if (/^[^\r\n]+\r?\n={2,}[ \t]*(?:\r?\n|$)/.test(text)) return text;
+  if (/^#{2,6}[ \t]+\S/.test(text)) return text.replace(/^#{2,6}[ \t]+/, "# ");
 
-  // 3. If it starts with H2-H6: e.g. '## Title', promote to H1 '# Title'
-  const subHeadingMatch = text.match(/^#{2,6}\s+(.+)$/m);
-  if (subHeadingMatch && text.indexOf(subHeadingMatch[0]) === 0) {
-    return text.replace(/^#{2,6}\s+/, "# ");
-  }
+  const [first = "", second = ""] = text.split(/\r?\n/, 2);
+  const firstLine = first.trim();
+  const isSpecialBlock =
+    firstLine.startsWith("```") ||
+    firstLine.startsWith("~~~") ||
+    firstLine.startsWith("![") ||
+    firstLine.startsWith("<") ||
+    /^(?:-{3,}|_{3,}|\*{3,})$/.test(firstLine) ||
+    firstLine.startsWith("|") ||
+    (firstLine.includes("|") && /^\s*:?-+\s*:?\s*\|/.test(second)) ||
+    /^(?:[-*+]\s+|\d+[.)]\s+|>\s?)/.test(firstLine);
 
-  // 4. If it starts with a normal line of text (paragraph), promote that first line to H1
-  const lines = text.split(/\r?\n/);
-  let firstLineIdx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim().length > 0) {
-      firstLineIdx = i;
-      break;
-    }
-  }
-
-  if (firstLineIdx !== -1) {
-    const firstLine = lines[firstLineIdx].trim();
-    // Preserve structured blocks; use the filename as a separate title when available.
-    const isSpecialBlock =
-      firstLine.startsWith("```") ||
-      firstLine.startsWith("~~~") ||
-      /^(?:---|___|\*\*\*)$/.test(firstLine) ||
-      firstLine.startsWith("|") ||
-      /^(?:[-*+]\s+|\d+[.)]\s+|>\s?)/.test(firstLine);
-
-    if (!isSpecialBlock) {
-      lines[firstLineIdx] = `# ${firstLine}`;
-      return lines.join("\n");
-    }
+  if (firstLine && !isSpecialBlock) {
+    return "# " + firstLine + text.slice(first.length);
   }
 
   if (fallbackTitle) {
-    return `# ${fallbackTitle}\n\n${text}`;
+    return `# ${literalHeading(fallbackTitle)}\n\n${text}`;
   }
 
   return text;
@@ -127,7 +101,7 @@ export function ensureFirstLineHeading(md: string, fallbackTitle?: string): stri
 function getDocument(): Document | null {
   // Native webviews provide document. Node callers use the non-DOM fallback
   // below, keeping server-only DOM packages out of the client bundle.
-  return typeof document !== "undefined" ? document : null;
+  return typeof document !== "undefined" ? document.implementation.createHTMLDocument() : null;
 }
 
 /**
@@ -138,6 +112,16 @@ export function markdownToTipTapHtml(
   md: string,
   options?: { ensureFirstLineH1?: boolean; fallbackTitle?: string }
 ): string {
+  const content = markdownToTipTapContent(md, options);
+  return typeof content === "string" ? content : content.innerHTML;
+}
+
+/** Keep the normalized DOM for schema-based imports. This avoids serializing
+ * and reparsing the full HTML, particularly expensive with embedded images. */
+export function markdownToTipTapContent(
+  md: string,
+  options?: { ensureFirstLineH1?: boolean; fallbackTitle?: string }
+): HTMLElement | string {
   if (!md && !options?.fallbackTitle) return "";
 
   let processedMd = md;
@@ -227,7 +211,7 @@ export function markdownToTipTapHtml(
       list.replaceWith(fragment);
     }
 
-    return container.innerHTML;
+    return container;
   }
 
   // Fallback for non-DOM environments
@@ -256,6 +240,15 @@ export function markdownToTipTapHtml(
  */
 export function sliceToMarkdown(slice: Slice, _editorInstance?: Editor | null): string {
   if (!slice?.content?.size) return "";
+  // Open slices represent a text selection. Closed block selections and rich
+  // content still use the Markdown exporter, including fenced code blocks.
+  if (slice.openStart === 1 && slice.openEnd === 1 && slice.content.childCount === 1) {
+    const block = slice.content.firstChild;
+    if (block?.type.name === "codeBlock") return block.textContent;
+    const inline = block?.firstChild;
+    if (block?.type.name === "paragraph" && block.childCount === 1 &&
+        inline?.isText && !inline.marks.length) return inline.textContent;
+  }
   const toJSON = (node: any): any => {
     if (typeof node.toJSON === "function") return node.toJSON();
     const content = node.content?.childCount ? Array.from({ length: node.content.childCount }, (_, i) => toJSON(node.content.child(i))) : undefined;

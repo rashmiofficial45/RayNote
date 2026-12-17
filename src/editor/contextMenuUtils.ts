@@ -1,6 +1,6 @@
 import { Editor } from "@tiptap/core";
 import { Selection } from "@tiptap/pm/state";
-import { blockSelectionPluginKey, deleteSelectedBlocks } from "../extensions/BlockSelection";
+import { blockSelectionPluginKey, copySelectedBlocks, deleteSelectedBlocks } from "../extensions/BlockSelection";
 import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
 import { copyToClipboard, readFromClipboard } from "../lib/clipboard";
 import { sliceToMarkdown } from "./markdownUtils";
@@ -18,6 +18,7 @@ export interface ContextMenuState {
   type: ContextMenuType;
   x: number;
   y: number;
+  sourceDoc?: Editor["state"]["doc"];
   savedSelection: { from: number; to: number };
   linkHref?: string;
   hasLinkInSelection?: boolean;
@@ -48,7 +49,7 @@ export interface ContextMenuState {
  */
 export function resolveContextMenuState(
   editor: Editor,
-  coords: { x: number; y: number }
+  coords?: { x: number; y: number }
 ): ContextMenuState | null {
   if (!editor || editor.isDestroyed) return null;
 
@@ -56,14 +57,14 @@ export function resolveContextMenuState(
   const state = view.state;
   const doc = state.doc;
   const currentSelection = state.selection;
+  const location = { x: coords?.x ?? 0, y: coords?.y ?? 0, sourceDoc: doc };
 
   // 1. Block Selection check
   const blockState = blockSelectionPluginKey.getState(state);
   if (blockState && blockState.selectedPositions.length > 0) {
     return {
       type: "block-selection",
-      x: coords.x,
-      y: coords.y,
+      ...location,
       savedSelection: { from: currentSelection.from, to: currentSelection.to },
       selectedBlockPositions: blockState.selectedPositions,
       canUndo: editor.can().undo(),
@@ -78,14 +79,15 @@ export function resolveContextMenuState(
 
   // 2. Resolve clicked position from coordinates
   let targetPos: number | null = null;
-  const posAt = view.posAtCoords({ left: coords.x, top: coords.y });
+  // Palette commands operate on the current selection, without a pointer hit test.
+  const posAt = coords ? view.posAtCoords({ left: coords.x, top: coords.y }) : { pos: currentSelection.from };
   if (posAt) {
     targetPos = posAt.pos;
   } else {
     // Fallback: If clicked outside text boundaries (e.g. bottom or top margin)
     const tiptapDom = view.dom as HTMLElement | null;
     const rect = tiptapDom?.getBoundingClientRect();
-    if (rect) {
+    if (rect && coords) {
       if (coords.y < rect.top + 50) {
         targetPos = 0;
       } else if (coords.y > rect.bottom - 20) {
@@ -121,8 +123,7 @@ export function resolveContextMenuState(
 
       return {
         type: "text-selected",
-        x: coords.x,
-        y: coords.y,
+        ...location,
         savedSelection: { from: currentSelection.from, to: currentSelection.to },
         hasLinkInSelection,
         linkHref,
@@ -156,8 +157,7 @@ export function resolveContextMenuState(
   if (linkMark) {
     return {
       type: "link",
-      x: coords.x,
-      y: coords.y,
+      ...location,
       savedSelection: { from: activePos, to: activePos },
       linkHref: linkMark.attrs.href as string,
       canUndo: editor.can().undo(),
@@ -178,8 +178,7 @@ export function resolveContextMenuState(
       const blockEnd = $pos.end(d);
       return {
         type: "code-block",
-        x: coords.x,
-        y: coords.y,
+        ...location,
         savedSelection: { from: activePos, to: activePos },
         codeBlockText: node.textContent,
         codeBlockRange: { from: blockStart, to: blockEnd },
@@ -201,8 +200,7 @@ export function resolveContextMenuState(
       const itemPos = $pos.before(d);
       return {
         type: "checklist",
-        x: coords.x,
-        y: coords.y,
+        ...location,
         savedSelection: { from: activePos, to: activePos },
         taskItemPos: itemPos,
         taskItemChecked: Boolean(node.attrs.checked),
@@ -220,8 +218,7 @@ export function resolveContextMenuState(
   // Default No Selection
   return {
     type: "no-selection",
-    x: coords.x,
-    y: coords.y,
+    ...location,
     savedSelection: { from: activePos, to: activePos },
     canUndo: editor.can().undo(),
     canRedo: editor.can().redo(),
@@ -244,51 +241,57 @@ export async function executeContextMenuAction(
 ): Promise<void> {
   if (!editor || editor.isDestroyed) return;
 
-  // Restore selection if text was selected
-  if (state.savedSelection && state.savedSelection.from !== state.savedSelection.to) {
-    editor.commands.setTextSelection({
-      from: state.savedSelection.from,
-      to: state.savedSelection.to,
-    });
+  // The same editor is reused across notes. A saved range belongs to one document only.
+  const { doc, selection } = editor.state;
+  if (state.sourceDoc && state.sourceDoc !== doc) return;
+  const blocks = blockSelectionPluginKey.getState(editor.state)?.selectedPositions ?? [];
+  const savedBlocks = state.selectedBlockPositions ?? [];
+  if (blocks.length !== savedBlocks.length || blocks.some((pos, i) => pos !== savedBlocks[i])) return;
+
+  const { from, to } = state.savedSelection;
+  if (!blocks.length && from !== to && (selection.from !== from || selection.to !== to)) {
+    editor.commands.setTextSelection({ from, to });
   }
+
+  // Clipboard permissions may outlive this selection, the note, or the editor.
+  const source = editor.state.selection;
+  const canEditSource = () =>
+    !editor.isDestroyed && editor.isEditable && editor.state.doc === doc &&
+    source.eq(editor.state.selection) &&
+    !blockSelectionPluginKey.getState(editor.state)?.selectedPositions.length;
 
   switch (action) {
     // ── Clipboard operations ─────────────────────────────────
-    case "copy": {
-      if (state.type === "block-selection") {
-        const text = sliceToMarkdown(editor.state.selection.content(), editor);
-        await copyToClipboard(text);
-      } else {
-        const slice = editor.state.selection.content();
-        const text = sliceToMarkdown(slice, editor);
-        await copyToClipboard(text);
-      }
-      break;
-    }
-
+    case "copy":
     case "cut": {
+      if (action === "cut" && !editor.isEditable) return;
       if (state.type === "block-selection") {
-        const text = sliceToMarkdown(editor.state.selection.content(), editor);
-        await copyToClipboard(text);
-        deleteSelectedBlocks(editor.view);
-      } else {
-        const slice = editor.state.selection.content();
-        const text = sliceToMarkdown(slice, editor);
-        await copyToClipboard(text);
+        await copySelectedBlocks(editor.view, action === "cut");
+        break;
+      }
+      if (source.empty) return;
+      const text = sliceToMarkdown(source.content(), editor);
+      if (!text) return;
+      const copied = await copyToClipboard(text);
+      if (action === "cut" && copied && canEditSource()) {
         editor.chain().focus().deleteSelection().run();
       }
       break;
     }
 
     case "paste": {
+      if (!canEditSource()) return;
       const text = await readFromClipboard();
+      if (!canEditSource()) return;
+      editor.view.focus();
       if (text) {
-        editor.chain().focus().insertContent(text).run();
+        // Use the editor's plain-text paste rules, including literal multiline code.
+        editor.view.pasteText(text);
       } else if (typeof document !== "undefined") {
         try {
           document.execCommand("paste");
         } catch {
-          // ignore execCommand failure
+          // The WebView may also deny the legacy clipboard command.
         }
       }
       break;

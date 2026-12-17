@@ -40,7 +40,7 @@ describe('Recovery durability and document ownership', () => {
     await act(async () => root.render(<Editor noteId="a" noteTitle="Recovered draft" onUpdate={update} onEditorReady={e => { editor = e; }} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     expect(editor.getText()).toBe('Recovered draft');
-    expect(update).toHaveBeenCalledWith('a', expect.stringContaining('Recovered draft'), 'Recovered draft');
+    expect(update).toHaveBeenCalledWith('a', expect.stringContaining('Recovered draft'), 'Recovered draft', 'Recovered draft');
     expect(readActiveNoteSnapshot()).toMatchObject({ id: 'a', unsaved: false });
   });
 
@@ -132,7 +132,7 @@ describe('Recovery durability and document ownership', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
 
     // The newer edits must be persisted under 'recovered-123', never discarded!
-    expect(update).toHaveBeenCalledWith('recovered-123', expect.stringContaining('+ newer typing'), expect.any(String));
+    expect(update).toHaveBeenCalledWith('recovered-123', expect.stringContaining('+ newer typing'), expect.any(String), expect.stringContaining('+ newer typing'));
     expect(editor.getText()).toContain('+ newer typing');
   });
 });

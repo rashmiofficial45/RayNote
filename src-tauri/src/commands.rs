@@ -189,10 +189,14 @@ pub async fn get_adjacent_note(
 }
 
 #[tauri::command]
-pub async fn get_note(db: State<'_, Arc<Database>>, id: String) -> Result<Option<Note>, String> {
+pub async fn get_note(
+    db: State<'_, Arc<Database>>,
+    id: String,
+    known_updated_at: Option<String>,
+) -> Result<Option<Note>, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        db.get_note(&id).map_err(|e| e.to_string())
+        db.get_note_if_changed(&id, known_updated_at.as_deref()).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -219,6 +223,43 @@ pub async fn create_note(db: State<'_, Arc<Database>>) -> Result<Note, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Create a complete document in one SQLite insert. Returning just metadata
+/// avoids sending large image data back to the process that already owns it.
+#[tauri::command]
+pub async fn create_note_with_content(
+    db: State<'_, Arc<Database>>,
+    title: String,
+    content: String,
+) -> Result<NoteSummary, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || insert_document(&db, title, content))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn insert_document(db: &Database, title: String, content: String) -> Result<NoteSummary, String> {
+    let now = Utc::now().to_rfc3339();
+    let note = Note {
+        id: Uuid::new_v4().to_string(),
+        title,
+        content,
+        preview: String::new(),
+        created_at: now.clone(),
+        updated_at: now,
+        is_pinned: false,
+    };
+    let preview = db.create_note_with_preview(&note).map_err(|e| e.to_string())?;
+    Ok(NoteSummary {
+        id: note.id,
+        title_lower: note.title.to_lowercase(),
+        title: note.title,
+        preview,
+        created_at: note.created_at,
+        updated_at: note.updated_at,
+        is_pinned: false,
+    })
+}
+
 pub fn map_update_note_error(e: rusqlite::Error) -> String {
     if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
         "NOTE_NOT_FOUND".to_string()
@@ -233,11 +274,13 @@ pub async fn update_note(
     id: String,
     title: String,
     content: String,
+    expected_updated_at: Option<String>,
 ) -> Result<String, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        db.update_note(&id, &title, &content)
-            .map_err(map_update_note_error)
+        db.update_note_if_current(&id, &title, &content, expected_updated_at.as_deref())
+            .map_err(map_update_note_error)?
+            .ok_or_else(|| "NOTE_REVISION_CONFLICT".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -929,6 +972,21 @@ pub struct ExportNoteItem {
     pub content: String,
 }
 
+mod export_images;
+
+fn write_db_export_note(
+    export_dir: &std::path::Path,
+    title: &str,
+    content: &str,
+    index: usize,
+) -> std::io::Result<std::path::PathBuf> {
+    let mut images = export_images::Attachments::new(export_dir);
+    let markdown = note_content_to_markdown_clean(content, title, &mut images)?;
+    let path = write_export_note(export_dir, title, &markdown, index)?;
+    images.commit();
+    Ok(path)
+}
+
 fn write_export_note(export_dir: &std::path::Path, title: &str, content: &str, index: usize) -> std::io::Result<std::path::PathBuf> {
     let raw_title = if title.trim().is_empty() {
         format!("Untitled_{}", index + 1)
@@ -958,7 +1016,7 @@ fn write_export_note(export_dir: &std::path::Path, title: &str, content: &str, i
         let file_path = export_dir.join(filename);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&file_path) {
             Ok(mut file) => {
-                if let Err(error) = file.write_all(content.as_bytes()) {
+                if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
                     drop(file);
                     let _ = std::fs::remove_file(&file_path);
                     return Err(error);
@@ -1001,6 +1059,30 @@ pub fn export_notes_to_folder(
     Ok(export_dir.to_string_lossy().to_string())
 }
 
+fn export_database_notes(db: &Database, export_dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(export_dir).map_err(|e| e.to_string())?;
+    let mut first_error = None;
+    let mut exported = 0;
+    let total = db.for_each_export_note(|idx, title, content| {
+        match write_db_export_note(export_dir, title, content, idx) {
+            Ok(_) => exported += 1,
+            Err(error) => {
+                first_error.get_or_insert_with(|| format!("Could not export note {}: {error}", idx + 1));
+                // A malformed image in one note must not block other backups.
+                // Stop if the destination itself cannot be written.
+                if error.kind() != std::io::ErrorKind::InvalidData {
+                    return false;
+                }
+            }
+        }
+        true
+    }).map_err(|e| e.to_string())?;
+    if let Some(error) = first_error {
+        return Err(format!("{error} Exported {exported} of {total} notes."));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn export_all_notes_from_db(
     app: tauri::AppHandle,
@@ -1016,13 +1098,7 @@ pub async fn export_all_notes_from_db(
             .map_err(|e| e.to_string())?;
 
         let export_dir = download_dir.join("rayNote_Exports");
-        std::fs::create_dir_all(&export_dir).map_err(|e| e.to_string())?;
-
-        let all_notes = db.get_all_notes_with_content().map_err(|e| e.to_string())?;
-        for (idx, note) in all_notes.into_iter().enumerate() {
-            let md = note_content_to_markdown_clean(&note.content, &note.title);
-            write_export_note(&export_dir, &note.title, &md, idx).map_err(|e| e.to_string())?;
-        }
+        export_database_notes(&db, &export_dir)?;
 
         #[cfg(target_os = "macos")]
         {
@@ -1047,10 +1123,15 @@ fn collect_text_only(node: &serde_json::Value, out: &mut String) {
     }
 }
 
-fn note_content_to_markdown_clean(content: &str, title: &str) -> String {
+fn note_content_to_markdown_clean(
+    content: &str,
+    title: &str,
+    images: &mut export_images::Attachments<'_>,
+) -> std::io::Result<String> {
     let trimmed = content.trim();
     if trimmed.starts_with('{') {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            images.extract(&mut value)?;
             let mut out = String::new();
 
             // Check if document already begins with a heading that matches the title
@@ -1074,18 +1155,18 @@ fn note_content_to_markdown_clean(content: &str, title: &str) -> String {
             json_doc_to_markdown_recursive(&value, &mut out, "");
             let res = out.trim();
             if !res.is_empty() {
-                return res.to_string();
+                return Ok(res.to_string());
             }
         }
     }
 
-    if trimmed.starts_with("---") || trimmed.starts_with('#') {
+    Ok(if trimmed.starts_with("---") || trimmed.starts_with('#') {
         trimmed.to_string()
     } else if !title.trim().is_empty() {
         format!("# {}\n\n{}", title.trim(), trimmed)
     } else {
         trimmed.to_string()
-    }
+    })
 }
 
 fn escape_markdown_text(value: &str) -> String {
@@ -1109,6 +1190,7 @@ fn wrap_markdown_mark(text: &str, delimiter: &str) -> String {
 }
 
 fn serialize_inline_json(node: &serde_json::Value) -> String {
+    if node["type"] == "image" { return export_images::markdown(node); }
     if node.get("type").and_then(|t| t.as_str()) == Some("hardBreak") { return "  \n".into(); }
     let raw = node.get("text").and_then(|t| t.as_str()).unwrap_or("");
     let marks = node.get("marks").and_then(|m| m.as_array());
@@ -1157,7 +1239,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                 let mut p_text = String::new();
                 if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
                     for child in content {
-                        if child.get("type").and_then(|t| t.as_str()) == Some("text") {
+                        if matches!(child["type"].as_str(), Some("text" | "image")) {
                             p_text.push_str(&serialize_inline_json(child));
                         } else {
                             json_doc_to_markdown_recursive(child, &mut p_text, indent);
@@ -1174,7 +1256,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                 let mut h_text = String::new();
                 if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
                     for child in content {
-                        if child.get("type").and_then(|t| t.as_str()) == Some("text") {
+                        if matches!(child["type"].as_str(), Some("text" | "image")) {
                             h_text.push_str(&serialize_inline_json(child));
                         } else {
                             json_doc_to_markdown_recursive(child, &mut h_text, indent);
@@ -1307,6 +1389,11 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                     out.push_str(&format!("{}> {}\n", indent, line));
                 }
                 out.push('\n');
+            }
+            "image" => {
+                out.push_str(indent);
+                out.push_str(&export_images::markdown(node));
+                out.push_str("\n\n");
             }
             "iframe" | "youtube" => {
                 if let Some(attrs) = node.get("attrs") {

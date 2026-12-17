@@ -89,8 +89,19 @@ export async function getAdjacentNote(id: string, direction: "prev" | "next"): P
 /**
  * Loads a single complete note by its UUID. Returns `null` if the note does not exist.
  */
-export async function getNote(id: string): Promise<Note | null> {
-  return invoke<Note | null>("get_note", { id });
+export async function getNote(
+  id: string,
+  cached?: { baseUpdatedAt: string; content: string; unsaved: boolean }
+): Promise<Note | null> {
+  // Capture immutable values before IPC. A save can mutate the cache entry
+  // while the revision check is in flight.
+  if (!cached || cached.unsaved || !cached.baseUpdatedAt) return invoke<Note | null>("get_note", { id });
+  const { baseUpdatedAt: knownUpdatedAt, content } = cached;
+  const row = await invoke<Note | null>("get_note", { id, knownUpdatedAt });
+  if (row && row.updated_at === knownUpdatedAt && row.content === "") {
+    return { ...row, content };
+  }
+  return row;
 }
 
 /**
@@ -106,6 +117,12 @@ export async function exportAllNotesFromDb(): Promise<string> {
  */
 export async function createNote(): Promise<Note> {
   return invoke<Note>("create_note");
+}
+
+/** One insert, with only the summary returned across IPC even for image-heavy notes. */
+export async function createNoteWithContent(title: string, content: string): Promise<Note> {
+  const summary = await invoke<NoteSummary>("create_note_with_content", { title, content });
+  return { ...summary, content };
 }
 
 let saveQueue: Promise<unknown> = Promise.resolve();
@@ -158,11 +175,12 @@ export async function flushEditorNow(): Promise<void> {
 export function updateNote(
   id: string,
   title: string,
-  content: string
+  content: string,
+  expectedUpdatedAt?: string
 ): Promise<string> {
   const task = saveQueue
     .catch(() => {})
-    .then(() => invoke<string>("update_note", { id, title, content }));
+    .then(() => invoke<string>("update_note", { id, title, content, ...(expectedUpdatedAt && { expectedUpdatedAt }) }));
   saveQueue = task.catch(() => {});
   return task;
 }

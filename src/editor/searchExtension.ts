@@ -1,7 +1,9 @@
 import { Extension, CommandProps } from "@tiptap/react";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Fragment, Node as ProseMirrorNode, type Slice } from "@tiptap/pm/model";
+import { ReplaceStep, StepMap } from "@tiptap/pm/transform";
+import { closeHistory } from "@tiptap/pm/history";
 import { isMermaidLanguage } from "./mermaidPreview";
 
 declare module "@tiptap/core" {
@@ -42,7 +44,7 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
   },
 
   addCommands() {
-    const update = (tr: CommandProps["tr"], results: SearchMatch[], index: number) => {
+    const update = (tr: CommandProps["tr"], results: SearchMatch[], index: number, replaceAll = false) => {
       this.storage.results = results;
       this.storage.currentIndex = results.length ? index % results.length : 0;
       const match = results[this.storage.currentIndex];
@@ -50,7 +52,7 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
         tr.setSelection(TextSelection.create(tr.doc, match.from, match.to));
         tr.scrollIntoView();
       }
-      tr.setMeta(searchPluginKey, { update: true });
+      tr.setMeta(searchPluginKey, { update: true, replaceAll });
     };
     const navigate = (step: number) => ({ tr, dispatch }: CommandProps) => {
       const results = findMatches(tr.doc, this.storage.searchTerm);
@@ -86,7 +88,10 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
           const index = Math.min(this.storage.currentIndex, results.length - 1);
           const match = results[index];
           tr.insertText(replacement, match.from, match.to);
-          update(tr, findMatches(tr.doc, this.storage.searchTerm), index);
+          const remaining = findMatches(tr.doc, this.storage.searchTerm);
+          // The replacement can itself match. Advance beyond it before wrapping.
+          const next = remaining.findIndex(hit => hit.from >= match.from + replacement.length);
+          update(tr, remaining, Math.max(0, next));
         }
         return true;
       },
@@ -94,10 +99,17 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
         const results = findMatches(tr.doc, this.storage.searchTerm);
         if (!results.length) return false;
         if (dispatch) {
-          for (let i = results.length - 1; i >= 0; i--) {
-            tr.insertText(replacement, results[i].from, results[i].to);
+          closeHistory(tr);
+          const active = results[Math.min(this.storage.currentIndex, results.length - 1)];
+          if (results.length === 1) {
+            tr.insertText(replacement, results[0].from, results[0].to);
+          } else {
+            replaceMatches(tr, results, replacement);
           }
-          update(tr, findMatches(tr.doc, this.storage.searchTerm), 0);
+          // Returning focus to the editor must not select the span between hits.
+          const map = tr.mapping.maps[tr.mapping.maps.length - 1];
+          tr.setSelection(TextSelection.create(tr.doc, map.map(active.to)));
+          update(tr, findMatches(tr.doc, this.storage.searchTerm), 0, true);
         }
         return true;
       },
@@ -109,6 +121,13 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
     return [
       new Plugin({
         key: searchPluginKey,
+        appendTransaction(transactions, _oldState, newState) {
+          // Keep subsequent typing out of the Replace All undo event.
+          if (transactions.some(tr => tr.getMeta(searchPluginKey)?.replaceAll)) {
+            return closeHistory(newState.tr);
+          }
+          return null;
+        },
         state: {
           init() {
             return DecorationSet.empty;
@@ -200,6 +219,71 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
     ];
   },
 });
+
+// Replace the content in one step, but expose only the actual hits as changed
+// ranges. A single broad map would discard decorations between unrelated hits.
+class ReplaceMatchesStep extends ReplaceStep {
+  constructor(from: number, to: number, slice: Slice, private readonly positions: StepMap) {
+    super(from, to, slice);
+  }
+
+  override getMap() {
+    return this.positions;
+  }
+
+  override invert(doc: ProseMirrorNode): ReplaceMatchesStep {
+    return new ReplaceMatchesStep(
+      this.from, this.from + this.slice.size, doc.slice(this.from, this.to), this.positions.invert(),
+    );
+  }
+}
+
+// A transaction retains every intermediate document for history. Build changed
+// branches once, sharing untouched nodes, then emit one reversible replacement.
+function replaceMatches(tr: CommandProps["tr"], matches: SearchMatch[], replacement: string) {
+  let index = 0;
+  const rewrite = (node: ProseMirrorNode, start: number): ProseMirrorNode => {
+    const end = start + node.content.size;
+    if (index >= matches.length || matches[index].from >= end) return node;
+    const children: ProseMirrorNode[] = [];
+    if (!node.isTextblock) {
+      node.forEach((child, offset) => {
+        children.push(child.isLeaf ? child : rewrite(child, start + offset + 1));
+      });
+    } else {
+      // Matches cannot span textblocks. Keep all intervening marks and atoms
+      // and inherit the same marks as Transaction.insertText for each hit.
+      let cursor = 0;
+      const keepUntil = (offset: number) => {
+        if (cursor < offset) node.content.cut(cursor, offset).forEach(child => children.push(child));
+      };
+      while (index < matches.length && matches[index].from < end) {
+        const hit = matches[index++];
+        const from = hit.from - start;
+        const to = hit.to - start;
+        keepUntil(from);
+        if (replacement) {
+          const marks = node.resolve(from).marksAcross(node.resolve(to));
+          children.push(node.type.schema.text(replacement, marks));
+        }
+        cursor = to;
+      }
+      keepUntil(node.content.size);
+    }
+    return node.copy(Fragment.fromArray(children));
+  };
+
+  const updated = rewrite(tr.doc, 0);
+  const from = matches[0].from;
+  const to = matches[matches.length - 1].to;
+  const delta = updated.content.size - tr.doc.content.size;
+  // Autolinking triggers on a terminating space. Avoid TipTap's quadratic
+  // changed-range comparison when none of the inserted text can trigger it.
+  if (!/[\s\p{Cc}\p{Cf}\u2000-\u2029]$/u.test(replacement)) tr.setMeta("preventAutolink", true);
+  const ranges: number[] = [];
+  for (const hit of matches) ranges.push(hit.from, hit.to - hit.from, replacement.length);
+  tr.step(new ReplaceMatchesStep(from, to, updated.slice(from, to + delta), new StepMap(ranges)));
+}
 
 function findMatches(doc: ProseMirrorNode, term: string): SearchMatch[] {
   if (!term || !term.trim()) return [];

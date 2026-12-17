@@ -54,7 +54,9 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
       }
     }
     selectQueryOnOpen.current = effectiveQuery;
-    editor?.commands.setSearchTerm(effectiveQuery);
+    // Find owns the active text range. Do not leave blocks selected behind
+    // the match, where Delete or Cut would otherwise target whole paragraphs.
+    editor?.chain().clearBlockSelection().setSearchTerm(effectiveQuery).run();
   }, [isOpen, editor]);
 
   useLayoutEffect(() => {
@@ -104,12 +106,12 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
 
   const handleReplaceCurrent = () => {
     if (!editor || matchCount === 0) return;
-    editor.commands.replaceCurrentResult(replacement);
+    if (!readOnly && editor.isEditable && editor.commands.replaceCurrentResult(replacement)) revealCurrentMatch();
   };
 
   const handleReplaceAll = () => {
     if (!editor || matchCount === 0) return;
-    editor.commands.replaceAllResults(replacement);
+    if (!readOnly && editor.isEditable && editor.commands.replaceAllResults(replacement)) revealCurrentMatch();
   };
 
   const handleClose = () => {

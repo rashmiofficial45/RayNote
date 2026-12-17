@@ -234,9 +234,10 @@ export function deleteSelectedBlocks(view: EditorView, explicitPositions?: numbe
   if (targetPositions.length === 0) return false;
 
   const allBlocks = getCachedAllBlocks(state.doc);
+  const positionsSet = new Set(targetPositions);
   const isAllSelected =
     allBlocks.length > 0 &&
-    allBlocks.every((b) => targetPositions.includes(b.pos));
+    allBlocks.every((b) => positionsSet.has(b.pos));
 
   if (isAllSelected) {
     let tr = state.tr;
@@ -255,7 +256,6 @@ export function deleteSelectedBlocks(view: EditorView, explicitPositions?: numbe
     return true;
   }
 
-  const positionsSet = new Set(targetPositions);
   const rangesToDelete: { from: number; to: number }[] = [];
 
   // Traverse top-level nodes in state.doc to detect full list deletions
@@ -527,6 +527,7 @@ export function serializeSelectedBlocks(state: EditorState): { markdownText: str
 }
 
 export async function copySelectedBlocks(view: EditorView, isCut = false): Promise<boolean> {
+  if (view.isDestroyed || (isCut && !view.editable)) return false;
   const serialized = serializeSelectedBlocks(view.state);
   if (!serialized) return false;
   const sourceDoc = view.state.doc;
@@ -541,8 +542,8 @@ export async function copySelectedBlocks(view: EditorView, isCut = false): Promi
       copied = true;
     } catch { /* Fall back to plain text through native/legacy paths. */ }
   }
-  if (!copied) copied = await copyToClipboard(serialized.markdownText);
-  if (isCut && copied && !view.isDestroyed && view.state.doc === sourceDoc) {
+  if (!copied && serialized.markdownText) copied = await copyToClipboard(serialized.markdownText);
+  if (isCut && copied && !view.isDestroyed && view.editable && view.state.doc === sourceDoc) {
     const positions = blockSelectionPluginKey.getState(view.state)?.selectedPositions || [];
     if (positions.length === sourcePositions.length && positions.every((p, i) => p === sourcePositions[i])) deleteSelectedBlocks(view);
   }
@@ -844,6 +845,7 @@ export const BlockSelection = Extension.create({
             },
 
             cut(view, event) {
+              if (!view.editable) return false;
               const serialized = serializeSelectedBlocks(view.state);
               if (serialized && event.clipboardData) {
                 event.preventDefault();

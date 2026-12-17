@@ -20,6 +20,12 @@ describe("Exhaustive Formatting & Shortcuts Verification Suite", () => {
     });
   }
 
+  function pressCommand(editor: Editor, key: string, modifiers: KeyboardEventInit = {}) {
+    editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", {
+      key, metaKey: true, bubbles: true, cancelable: true, ...modifiers,
+    }));
+  }
+
   it.each(['bulletList', 'orderedList', 'taskList'])('preserves other content in a single %s item when Enter is pressed in an empty paragraph', type => {
     const itemType = type === 'taskList' ? 'taskItem' : 'listItem';
     const editor = createTestEditor();
@@ -213,17 +219,10 @@ describe("Exhaustive Formatting & Shortcuts Verification Suite", () => {
       expect(editor.isActive("taskItem")).toBe(true);
       expect(editor.getAttributes("taskItem").checked).toBe(false);
 
-      // Mod-Enter toggles checkbox
-      const shortcuts = editor.extensionManager.extensions.find(
-        (ext) => ext.name === "shortcutsExtension"
-      );
-      const modEnterHandler = (shortcuts as any)?.config?.addKeyboardShortcuts?.call({ editor })?.["Mod-Enter"];
-      expect(typeof modEnterHandler).toBe("function");
-
-      modEnterHandler();
+      pressCommand(editor, "Enter");
       expect(editor.getAttributes("taskItem").checked).toBe(true);
 
-      modEnterHandler();
+      pressCommand(editor, "Enter");
       expect(editor.getAttributes("taskItem").checked).toBe(false);
 
       editor.destroy();
@@ -541,25 +540,21 @@ describe("Exhaustive Formatting & Shortcuts Verification Suite", () => {
     it("binds Heading shortcuts and toggles heading levels correctly", () => {
       const editor = createTestEditor("<p>Heading Line</p>");
       editor.commands.setTextSelection(3);
-      const shortcutsExt = editor.extensionManager.extensions.find(
-        (ext) => ext.name === "shortcutsExtension"
-      );
-      const shortcuts = (shortcutsExt as any)?.config?.addKeyboardShortcuts?.call({ editor });
 
       // Mod-Alt-1 sets H1
-      shortcuts["Mod-Alt-1"]();
+      pressCommand(editor, "1", { altKey: true });
       expect(editor.isActive("heading", { level: 1 })).toBe(true);
 
       // Mod-Alt-2 sets H2
-      shortcuts["Mod-Alt-2"]();
+      pressCommand(editor, "2", { altKey: true });
       expect(editor.isActive("heading", { level: 2 })).toBe(true);
 
       // Mod-Alt-3 sets H3
-      shortcuts["Mod-Alt-3"]();
+      pressCommand(editor, "3", { altKey: true });
       expect(editor.isActive("heading", { level: 3 })).toBe(true);
 
       // Mod-Alt-0 resets to paragraph
-      shortcuts["Mod-Alt-0"]();
+      pressCommand(editor, "0", { altKey: true });
       expect(editor.isActive("heading")).toBe(false);
       expect(editor.isActive("paragraph")).toBe(true);
 
@@ -569,24 +564,20 @@ describe("Exhaustive Formatting & Shortcuts Verification Suite", () => {
     it("binds List and Task shortcuts (bulletList, orderedList, taskList)", () => {
       const editor = createTestEditor("<p>List item</p>");
       editor.commands.setTextSelection(3);
-      const shortcutsExt = editor.extensionManager.extensions.find(
-        (ext) => ext.name === "shortcutsExtension"
-      );
-      const shortcuts = (shortcutsExt as any)?.config?.addKeyboardShortcuts?.call({ editor });
 
       // Bullet list
-      shortcuts["Mod-Shift-8"]();
+      pressCommand(editor, "8", { shiftKey: true });
       expect(editor.isActive("bulletList")).toBe(true);
 
       // Ordered list
-      shortcuts["Mod-Shift-7"]();
+      pressCommand(editor, "7", { shiftKey: true });
       expect(editor.isActive("orderedList")).toBe(true);
 
       // Task list
-      shortcuts["Mod-Shift-9"]();
+      pressCommand(editor, "9", { shiftKey: true });
       expect(editor.isActive("taskList")).toBe(true);
 
-      shortcuts["Mod-Shift-t"]();
+      pressCommand(editor, "t", { shiftKey: true });
       // Toggling off taskList
       expect(editor.isActive("taskList")).toBe(false);
 
@@ -596,16 +587,12 @@ describe("Exhaustive Formatting & Shortcuts Verification Suite", () => {
     it("binds Blockquote and Horizontal Rule shortcuts", () => {
       const editor = createTestEditor("<p>Quoted line</p>");
       editor.commands.setTextSelection(3);
-      const shortcutsExt = editor.extensionManager.extensions.find(
-        (ext) => ext.name === "shortcutsExtension"
-      );
-      const shortcuts = (shortcutsExt as any)?.config?.addKeyboardShortcuts?.call({ editor });
 
-      shortcuts["Mod-Shift-b"]();
+      pressCommand(editor, "b", { shiftKey: true });
       expect(editor.isActive("blockquote")).toBe(true);
 
       // Horizontal Rule
-      shortcuts["Mod-Alt--"]();
+      pressCommand(editor, "-", { altKey: true });
       expect(editor.state.doc.childCount).toBeGreaterThan(1);
 
       editor.destroy();

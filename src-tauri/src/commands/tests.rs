@@ -1,5 +1,14 @@
 use super::*;
 
+fn exported_markdown(content: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("raynote_export_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = write_db_export_note(&dir, "", content, 0).unwrap();
+    let markdown = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    markdown
+}
+
 #[test]
 fn test_exports_support_long_unicode_titles_and_control_characters() {
     let dir = std::env::temp_dir().join(format!("raynote_long_exports_{}", uuid::Uuid::new_v4()));
@@ -20,7 +29,7 @@ fn test_markdown_export_preserves_embeds_with_escaped_attributes() {
         {"type":"youtube","attrs":{"src":"https://www.youtube.com/watch?v=abcdefghijk"}},
         {"type":"iframe","attrs":{"src":"javascript:alert(1)"}}
     ]});
-    let md = note_content_to_markdown_clean(&doc.to_string(), "");
+    let md = exported_markdown(&doc.to_string());
     assert!(md.contains("src=\"https://example.com/embed?a=1&amp;title=&quot;quote&quot;\""), "iframe source and attribute escaping must survive: {md:?}");
     assert!(md.contains("height=\"400\""));
     assert!(md.contains("https://www.youtube.com/watch?v=abcdefghijk"));
@@ -35,7 +44,7 @@ fn test_markdown_export_preserves_table_cell_formatting_and_paragraphs() {
             {"type":"paragraph","content":[{"type":"text","text":"Second line"}]}
         ]}]}]}
     ]});
-    let md = note_content_to_markdown_clean(&doc.to_string(), "");
+    let md = exported_markdown(&doc.to_string());
     assert!(md.contains("**Bold \\| text**<br><br>Second line"), "table cells must keep marks, delimiters, and paragraphs: {md:?}");
 }
 
@@ -46,7 +55,7 @@ fn test_markdown_export_preserves_hard_breaks_and_nested_code_fences() {
         {"type":"paragraph","content":[{"type":"text","text":"First"},{"type":"hardBreak"},{"type":"text","text":"Second"}]},
         {"type":"codeBlock","attrs":{"language":"markdown"},"content":[{"type":"text","text":"```js\nconst x = 1;\n```"}]}
     ]});
-    let md = note_content_to_markdown_clean(&doc.to_string(), "");
+    let md = exported_markdown(&doc.to_string());
     assert!(md.contains("First  \nSecond"), "hard breaks must survive: {md:?}");
     assert!(md.contains("````markdown\n```js\nconst x = 1;\n```\n````"), "code fences must exceed embedded backtick runs: {md:?}");
 }
@@ -138,7 +147,7 @@ fn audit_native_markdown_keeps_literal_text_and_marks() {
         {"type":"text","text":"lit","marks":[{"type":"highlight"}]},
         {"type":"text","text":"a`b","marks":[{"type":"code"}]}
     ]}]}).to_string();
-    let md = note_content_to_markdown_clean(&doc, "");
+    let md = exported_markdown(&doc);
     assert!(md.contains(r"\*\*literal\*\*"), "{md}");
     assert!(md.contains("<u>under</u>"), "{md}");
     assert!(md.contains("<mark>lit</mark>"), "{md}");
@@ -180,7 +189,7 @@ fn audit_fix_native_list_paragraphs_remain_separate() {
                 {"type":"paragraph","content":[{"type":"text","text":"Second paragraph"}]}
             ]}]
         }]}).to_string();
-        let md = note_content_to_markdown_clean(&doc, "");
+        let md = exported_markdown(&doc);
         assert_eq!(md, format!("{prefix}First paragraph\n\n{indent}Second paragraph"),
             "{list_type} must retain both paragraphs in the same list item");
     }
@@ -197,7 +206,143 @@ fn audit_fix_native_literal_list_prefixes_are_escaped() {
         let doc = serde_json::json!({"type":"doc","content":[{
             "type":"paragraph","content":[{"type":"text","text":literal}]
         }]}).to_string();
-        assert_eq!(note_content_to_markdown_clean(&doc, ""), escaped,
+        assert_eq!(exported_markdown(&doc), escaped,
             "literal paragraph must not become a Markdown list");
     }
+}
+
+#[test]
+fn database_export_preserves_images_after_moving_folder_and_reports_partial_failure() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("raynote_images_{}", uuid::Uuid::new_v4()));
+    let db = Database::new(root.join("db")).unwrap();
+    let dir = root.join("Export");
+    let png = include_bytes!("../../icons/tray-template.png");
+    let image = serde_json::json!({"type":"image", "attrs":{
+        "alt":"Header [1]", "title":"A \"title\"",
+        "src":format!("data:image/png;base64,{}", STANDARD.encode(png))
+    }});
+    let document = serde_json::json!({"type":"doc", "content":[
+        {"type":"paragraph","content":[{"type":"text","text":"Caption"}]},
+        image,
+        {"type":"paragraph","content":[{"type":"text","text":"Ending"}]},
+        {"type":"blockquote","content":[{"type":"image", "attrs":{
+            "alt":"Vector","src":"data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E"
+        }}]}
+    ]}).to_string();
+
+    let insert = |title: &str, content: &str, pinned| {
+        db.create_note(&Note {
+            id: title.into(), title: title.into(), content: content.into(),
+            preview: String::new(), created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(), is_pinned: pinned,
+        }).unwrap();
+    };
+    insert("Pictures", &document, false);
+    export_database_notes(&db, &dir).unwrap();
+    assert_eq!(db.get_note("Pictures").unwrap().unwrap().content, document);
+    let moved = root.join("Offline copy");
+    fs::rename(&dir, &moved).unwrap();
+    let markdown = fs::read_to_string(moved.join("Pictures.md")).unwrap();
+    assert!(markdown.starts_with("# Pictures\n\nCaption\n\n![Header \\[1\\]](attachments/"));
+    assert!(markdown.contains(r#".png "A \"title\"")"#));
+    assert!(markdown.contains("\n\nEnding\n\n> ![Vector](attachments/"));
+    assert!(!markdown.contains("data:"));
+    let paths: Vec<_> = markdown.split("](").skip(1)
+        .map(|tail| tail.split([' ', ')']).next().unwrap()).collect();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(fs::read(moved.join(paths[0])).unwrap(), png);
+    assert!(paths[1].ends_with(".svg"));
+    assert_eq!(fs::read(moved.join(paths[1])).unwrap(), b"<svg/>");
+
+    // The malformed note sorts first. Roll back its first image, keep the
+    // earlier export and still export the healthy note with noncolliding paths.
+    insert("Incomplete", &serde_json::json!({"type":"doc", "content":[
+        image, {"type":"image","attrs":{"src":"data:image/png;base64,!!!"}}
+    ]}).to_string(), true);
+    let error = export_database_notes(&db, &moved).unwrap_err();
+    assert!(error.starts_with("Could not export note 1: Invalid base64"), "{error}");
+    assert!(error.ends_with("Exported 1 of 2 notes."), "{error}");
+    assert!(!moved.join("Incomplete.md").exists());
+    assert!(moved.join("Pictures (1).md").exists());
+    assert_eq!(fs::read_dir(moved.join("attachments")).unwrap().count(), 4);
+    assert_eq!(fs::read(moved.join(paths[0])).unwrap(), png);
+
+    // Some pasted HTML uses line-wrapped, unpadded data URLs.
+    let encoded = STANDARD.encode(png);
+    let (head, tail) = encoded.trim_end_matches('=').split_at(72);
+    let pasted = serde_json::json!({"type":"doc","content":[
+        {"type":"image","attrs":{"src":format!("data:image/png;base64,{head}%0A{tail}")}}
+    ]});
+    let note = write_db_export_note(&moved, "Pasted", &pasted.to_string(), 0).unwrap();
+    let link = fs::read_to_string(note).unwrap();
+    let path = link.strip_prefix("# Pasted\n\n![](").unwrap().strip_suffix(')').unwrap();
+    assert_eq!(fs::read(moved.join(path)).unwrap(), png);
+    drop(db);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn markdown_export_keeps_linked_images_without_fetching_them() {
+    let doc = serde_json::json!({"type":"doc", "content":[
+        {"type":"bulletList","content":[{"type":"listItem","content":[
+            {"type":"paragraph","content":[{"type":"image","attrs":{
+                "src":"https://example.org/diagram (final).png", "alt":"Team\nphoto"
+            }}]}
+        ]}]},
+        {"type":"image","attrs":{"src":"images/diagram.svg"}}
+    ]});
+    assert_eq!(exported_markdown(&doc.to_string()),
+        "- ![Team photo](https://example.org/diagram%20%28final%29.png)\n\n![](images/diagram.svg)");
+}
+
+#[test]
+fn markdown_export_rejects_invalid_images_before_creating_a_note() {
+    let dir = std::env::temp_dir().join(format!("raynote_bad_image_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    for src in ["", "javascript:alert(1)", "file:///etc/hosts", "data:text/html;base64,YQ==", "data:image/png;base64,"] {
+        let doc = serde_json::json!({"type":"doc", "content":[{"type":"image","attrs":{"src":src}}]});
+        let error = write_db_export_note(&dir, "Bad", &doc.to_string(), 0).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn markdown_export_refuses_a_symlinked_attachments_directory() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("raynote_symlink_{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, dir.join("attachments")).unwrap();
+    let doc = serde_json::json!({"type":"doc","content":[
+        {"type":"image", "attrs":{"src":"data:image/svg+xml,%3Csvg%2F%3E"}}
+    ]});
+    assert!(write_db_export_note(&dir, "Test", &doc.to_string(), 0).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn complete_insert_returns_durable_metadata_and_never_leaves_a_placeholder() {
+    let root = std::env::temp_dir().join(format!("raynote_insert_{}", Uuid::new_v4()));
+    let db = Database::new(root.clone()).unwrap();
+    let doc = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"original text"}]}]}"#;
+    let summary = insert_document(&db, "Copy".into(), doc.into()).unwrap();
+    let saved = db.get_note(&summary.id).unwrap().unwrap();
+    assert_eq!(saved.content, doc);
+    assert_eq!(saved.preview, summary.preview);
+    assert_eq!(saved.updated_at, summary.updated_at);
+    assert!(summary.preview.contains("original text"));
+    let conn = rusqlite::Connection::open(root.join("raynote.db")).unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_copy BEFORE INSERT ON notes
+        WHEN NEW.title = 'Failed' BEGIN SELECT RAISE(ABORT, 'test failure'); END;").unwrap();
+    assert!(insert_document(&db, "Failed".into(), doc.into()).is_err());
+    assert_eq!(db.get_recent_summaries(30).unwrap().len(), 1);
+    drop(conn);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
 }

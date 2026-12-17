@@ -73,8 +73,7 @@ import {
   saveCommandsConfig,
   detectShortcutConflict,
   splitHotkeyToKeys,
-  CLIPBOARD_COMMAND_IDS,
-  clipboardMenuShortcut,
+  shortcutValidationError,
 } from "./lib/commandsConfig";
 
 const APPEARANCE_OPTIONS = [
@@ -125,6 +124,7 @@ const ALIAS_ID_MAP: Record<string, string> = {
   zoom_out: "zoom-out-step",
   reset_zoom: "zoom-reset-step",
   shortcuts_help: "shortcuts-sheet",
+  toggle_fullscreen: "toggle-fullscreen",
   settings: "open-full-settings",
   hide: "hide-window",
   quit: "quit-app",
@@ -322,8 +322,10 @@ export default function SettingsApp() {
 
   const handleUpdateHotkey = useCallback(async (id: string, newHotkey: string) => {
     if (shortcutChangePendingRef.current || hasShortcutConflict(newHotkey, id)) return;
-    if (CLIPBOARD_COMMAND_IDS.some((clipboardId) => clipboardId === id) && !clipboardMenuShortcut(newHotkey)) {
-      setActionMessage("Clipboard shortcuts need a standard modifier and key.");
+    const isReset = DEFAULT_COMMANDS.some(command => command.id === id && command.hotkey === newHotkey);
+    const error = !isReset && shortcutValidationError(newHotkey, id);
+    if (error) {
+      setActionMessage(error);
       return;
     }
 
@@ -384,12 +386,7 @@ export default function SettingsApp() {
       }
 
       if (result) {
-        const isClipboard = CLIPBOARD_COMMAND_IDS.some((id) => id === recordingCommandId);
-        const physicalKey = e.code.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1];
-        const shortcut = isClipboard && e.altKey && physicalKey
-          ? `${getKeystrokeModifierString(e)}${physicalKey}`
-          : result;
-        handleUpdateHotkey(recordingCommandId, shortcut);
+        handleUpdateHotkey(recordingCommandId, result);
         setRecordingCommandId(null);
         setRecordedModifiers("");
       }
@@ -617,7 +614,8 @@ export default function SettingsApp() {
       setActionMessage(`Exported ${stats.notes_count} note(s) to Downloads/rayNote_Exports.`);
     } catch (err) {
       console.error(err);
-      setActionMessage("Export failed.");
+      const message = err instanceof Error ? err.message : String(err);
+      setActionMessage(message.startsWith("Could not export note ") ? message : "Export failed.");
     }
   };
 

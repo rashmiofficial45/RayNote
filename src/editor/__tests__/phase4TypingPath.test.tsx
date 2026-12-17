@@ -342,7 +342,7 @@ describe("Phase 4: Typing Path Optimizations & Format Menu State", () => {
         expect(titleStore.getSnapshot()).toBe("Untitled");
         await act(async () => { await flushEditorNow(); });
       }
-      expect(update).toHaveBeenLastCalledWith("title-test", expect.any(String), "Untitled");
+      expect(update).toHaveBeenLastCalledWith("title-test", expect.any(String), "Untitled", "New note");
     });
 
     it("switching notes mid-debounce saves the OLD note under the OLD id", async () => {

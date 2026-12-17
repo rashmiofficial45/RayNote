@@ -48,6 +48,21 @@ export function getClipboardMenuShortcuts(commands: CommandRow[]) {
   }));
 }
 
+/** Both recorders must reject keystrokes needed for normal typing. */
+export function shortcutValidationError(hotkey: string, id: string): string {
+  const parsed = parseHotkey(hotkey);
+  if (!parsed?.key || !(parsed.meta || parsed.ctrl || parsed.alt || parsed.hyper)) {
+    return "Include ⌘, ⌥, ⌃ or Hyper with a key.";
+  }
+  if (id !== "toggle_fullscreen" && ["✦F", "⌃⌘F"].includes(hotkey)) {
+    return "Reserved for Fullscreen.";
+  }
+  if (CLIPBOARD_COMMAND_IDS.some(clipboardId => clipboardId === id) && !clipboardMenuShortcut(hotkey)) {
+    return "Clipboard shortcuts need a standard modifier and key.";
+  }
+  return "";
+}
+
 export const DEFAULT_COMMANDS: CommandRow[] = [
   // App & Window Commands
   { id: "create", title: "Create Note", hotkey: "⌘N", enabled: true, category: "commands" },
@@ -135,8 +150,9 @@ export function getStoredCommandsConfig(): CommandRow[] {
       const found = parsed.find((p: any) => p && p.id === def.id);
       if (!found) return def;
       const command = { ...def, ...found, title: def.title };
-      if (CLIPBOARD_COMMAND_IDS.some((id) => id === def.id)
-          && (typeof command.hotkey !== "string" || !clipboardMenuShortcut(command.hotkey))) {
+      // Keep built-in non-shortcuts (e.g. "---" and "/") and discard invalid legacy overrides.
+      if (command.hotkey !== def.hotkey &&
+          (typeof command.hotkey !== "string" || shortcutValidationError(command.hotkey, def.id))) {
         command.hotkey = def.hotkey;
       }
       return command;

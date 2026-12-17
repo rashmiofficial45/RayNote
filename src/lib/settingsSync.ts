@@ -350,7 +350,9 @@ export function parseHotkey(hotkeyStr: string): ParsedHotkey | null {
 }
 
 export function matchesEvent(e: KeyboardEvent, hotkeyStr: string): boolean {
-  if (!hotkeyStr) return false;
+  // A legacy setting can also arrive over the live window sync channel.
+  if (!hotkeyStr || typeof hotkeyStr !== "string" ||
+      (!e.metaKey && !e.ctrlKey && !e.altKey && !isHyperActive(e))) return false;
   const parsed = parseHotkey(hotkeyStr);
   if (!parsed) return false;
 
@@ -360,6 +362,8 @@ export function matchesEvent(e: KeyboardEvent, hotkeyStr: string): boolean {
       ? e.code.replace("Key", "").toLowerCase()
       : e.code && e.code.startsWith("Digit")
       ? e.code.replace("Digit", "").toLowerCase()
+      : e.code === "Minus" ? "-"
+      : e.code === "Period" ? "."
       : "";
 
   const keyMatches =
@@ -429,8 +433,9 @@ export function formatKeystrokeFromEvent(e: KeyboardEvent): { isModifierOnly: bo
   }
 
   const mods = getKeystrokeModifierString(e);
+  // Option can produce a dead key or a different character on macOS.
   const physical = e.code?.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1];
-  if (hyperNow && physical) return { isModifierOnly: false, result: "✦" + physical };
+  if (physical) return { isModifierOnly: false, result: mods + physical };
   let keySymbol = "";
   switch (e.key) {
     case "ArrowUp":

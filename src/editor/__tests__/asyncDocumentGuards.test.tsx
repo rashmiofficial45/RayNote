@@ -6,7 +6,7 @@ import type { Editor as TiptapEditor } from '@tiptap/core';
 import { Editor } from '../Editor';
 import { noteCache } from '../../lib/noteCache';
 import { invoke } from '@tauri-apps/api/core';
-import { discardEditorNote, handoffEditorRecovery } from '../../lib/db';
+import { discardEditorNote, getEditorNoteId, handoffEditorRecovery } from '../../lib/db';
 import { readActiveNoteSnapshot } from '../../lib/storage';
 import { preloadLanguagesForContent } from '../extensions';
 vi.mock('../extensions', async importOriginal => {
@@ -211,7 +211,9 @@ describe('Asynchronous editor document guards', () => {
     noteCache.set('note-a', doc('Cached title'), '2026-01-01', 'Cached title');
     await act(async () => { root.render(<Editor noteId="note-a" noteTitle="a" onUpdate={onUpdate} onEditorReady={e => {editor = e;}} />); });
     act(() => { editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' edit'); });
-    await act(async () => { root.render(<Editor noteId="note-a" noteTitle="a" discardedNoteId="note-a" onUpdate={onUpdate} />); });
+    act(() => discardEditorNote('note-a'));
+    await act(async () => { root.render(<Editor noteId="note-a" noteTitle="a" onUpdate={onUpdate} />); });
+    expect(getEditorNoteId()).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(onUpdate).not.toHaveBeenCalled();
   });
@@ -308,5 +310,45 @@ describe('Asynchronous editor document guards', () => {
     await render('note-b');
     await act(async () => { finish('# Wrong note content'); await Promise.resolve(); });
     expect(editor.getText()).toBe('Second');
+  });
+});
+
+describe('File clipboard guards', () => {
+  const paste = (file: Pick<File, 'name' | 'type' | 'text'>) => {
+    const event = { clipboardData: { files: [file] }, preventDefault: vi.fn() } as unknown as ClipboardEvent;
+    editor.view.someProp('handlePaste', handler => handler(editor.view, event, null as never));
+  };
+
+  it('pastes .txt literally without replacing an image-only note', async () => {
+    const initial = JSON.stringify({ type: 'doc', content: [{ type: 'image', attrs: { src: 'data:image/png;base64,iVBORw==' } }] });
+    noteCache.set('a', initial, '2026-01-01', 'Image');
+    await render('a');
+    await act(async () => paste(new File(['Sample <draft> **text**'], 'file.TXT')));
+    expect(editor.getJSON().content?.[0].type).toBe('image');
+    expect(editor.getText()).toContain('Sample <draft> **text**');
+  });
+
+  it('ignores a delayed file after moving the caret in the same note', async () => {
+    noteCache.set('a', doc('original'), '2026-01-01', 'original');
+    await render('a');
+    let finish!: (value: string) => void;
+    act(() => {
+      editor.commands.setTextSelection(2);
+      paste({ name: 'file.txt', type: 'text/plain', text: () => new Promise(resolve => { finish = resolve; }) });
+      editor.commands.setTextSelection(3);
+    });
+    await act(async () => finish('unwanted'));
+    expect(editor.getText()).toBe('original');
+  });
+
+  it('does not read clipboard image bytes in a locked note', async () => {
+    noteCache.set('a', doc('original'), '2026-01-01', 'original');
+    await render('a');
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL');
+    act(() => {
+      editor.setEditable(false);
+      paste(new File(['png'], 'cover.png', { type: 'image/png' }));
+    });
+    expect(read).not.toHaveBeenCalled();
   });
 });

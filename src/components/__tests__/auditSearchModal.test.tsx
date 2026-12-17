@@ -19,6 +19,59 @@ describe('Audit search failure and keyboard regressions', () => {
     vi.spyOn(db, 'searchDocuments').mockResolvedValue([]);
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); });
+  const typeQuery = async (value: string) => {
+    const input = host.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const pressReturn = () => act(() => {
+    host.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+  const match = { ...recent, id: 'new', title: 'Bravo' };
+  it('waits for the typed query when Return arrives during debounce or a slow search', async () => {
+    const select = vi.fn(), close = vi.fn();
+    vi.mocked(db.searchDocuments).mockImplementation(() => new Promise(resolve => setTimeout(() => resolve([match]), 650)));
+    await act(async () => root.render(<SmartSearch isOpen onClose={close} onSelectNote={select} notes={[note]} />));
+    await typeQuery('Bravo');
+    pressReturn();
+    await act(async () => { await vi.advanceTimersByTimeAsync(75); });
+    pressReturn();
+    expect(select).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(host.querySelector('[role=option]')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledWith('new', expect.objectContaining({ title: 'Bravo' }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+  it.each(['clear', 'rewrite', 'close', 'no matches', 'error'])('cancels queued Return after %s', async action => {
+    const select = vi.fn(), close = vi.fn();
+    const renderSearch = (isOpen: boolean) => act(async () => root.render(
+      <SmartSearch isOpen={isOpen} onClose={close} onSelectNote={select} notes={[note]} />
+    ));
+    vi.mocked(db.searchDocuments)
+      .mockImplementationOnce(() => new Promise((resolve, reject) => setTimeout(() => {
+        if (action === 'error') reject(new Error('Search failed'));
+        else resolve(action === 'no matches' ? [] : [match]);
+      }, 200)))
+      .mockResolvedValue([recent]);
+    await renderSearch(true);
+    await typeQuery('Bravo');
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    pressReturn();
+    if (action === 'clear') await typeQuery('');
+    if (action === 'rewrite') await typeQuery('previous');
+    if (action === 'close') { await renderSearch(false); await renderSearch(true); }
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(select).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(host.querySelector('[role=option]')?.textContent ?? '').not.toContain('Bravo');
+    if (action === 'error') expect(host.textContent).toContain('Search unavailable');
+    else if (action === 'no matches') expect(host.textContent).toContain('No notes found');
+    else expect(host.textContent).toContain(note.title);
+  });
   it('does not open a stale result after the current query fails (B09)', async () => {
     const select = vi.fn();
     await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={[note]} />));

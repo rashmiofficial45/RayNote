@@ -7,6 +7,7 @@ import {Editor as NoteEditor} from '../../editor/Editor';
 import type {Editor as TiptapEditor} from '@tiptap/core';
 import * as db from '../../lib/db';
 import { noteCache } from '../../lib/noteCache';
+import { readActiveNoteSnapshot } from '../../lib/storage';
 import { titleStore } from '../../lib/titleStore';
 import { copyToClipboard } from '../../lib/clipboard';
 import { downloadFile } from '../../lib/utils';
@@ -18,8 +19,11 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFocused:
 vi.mock('../../lib/theme', () => ({ initTheme: vi.fn() }));
 vi.mock('../../lib/clipboard', () => ({ copyToClipboard: vi.fn().mockResolvedValue(true) }));
 vi.mock('../../lib/utils', async (original) => ({ ...await original<typeof import('../../lib/utils')>(), downloadFile: vi.fn() }));
-vi.mock('../TitleBar', () => ({ TitleBar: (p: any) => <button onClick={p.onOpenSaveConflict}>Not saved</button> }));
-vi.mock('../NoteEditor', () => ({ NoteEditor: (p: any) => { state.editor = p; return <NoteEditor {...p} onEditorReady={e=>{state.live=e}}/>; } }));
+vi.mock('../TitleBar', () => ({ TitleBar: (p: any) => <>
+  <button onClick={p.onOpenSaveConflict}>Not saved</button>
+  <button data-delete onClick={p.onDeleteNote}>Move to Trash</button>
+</> }));
+vi.mock('../NoteEditor', () => ({ NoteEditor: (p: any) => { state.editor = p; return p.noteId ? <NoteEditor {...p} onEditorReady={e=>{state.live=e}}/> : null; } }));
 vi.mock('../BottomToolbar',()=>({BottomToolbar:()=>null}));
 vi.mock('../DocumentTickSlider',()=>({DocumentTickSlider:()=>null}));
 vi.mock('../SmoothCaret',()=>({SmoothCaret:()=>null}));
@@ -51,8 +55,102 @@ describe('Audit save-conflict recovery regressions', () => {
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); noteCache.clear(); localStorage.clear(); });
   const mount = async () => { await act(async () => root.render(<App />)); };
+  const click = async (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+  const select = async (id: string) => act(async () => state.search.onSelectNote(id, summary(id)));
+  const append = (text: string) => act(() => { state.live!.commands.insertContentAt(state.live!.state.doc.content.size - 1, text); });
+  const discard = async () => act(async () => Array.from(host.querySelectorAll('button'))
+    .find(button => button.textContent?.includes('Discard and switch'))!.click());
 
+  it.each([false, true])('autosaves a restored note after switching away and reopening it (last note = %s)', async lastNote => {
+    vi.useFakeTimers();
+    vi.mocked(db.flushEditorNow).mockRestore();
+    const recents = lastNote ? [summary('a')] : [summary('a'), summary('b')];
+    vi.mocked(db.getRecentNotes).mockResolvedValue(recents);
+    let saved = doc('a', 'original');
+    vi.mocked(db.getNote).mockImplementation(async id => ({ ...summary(id), content: id === 'a' ? saved : doc(id) }));
+    vi.mocked(db.updateNote).mockImplementation(async (id, _title, content) => {
+      if (id === 'a') saved = content;
+      return version;
+    });
+    vi.spyOn(db, 'listTrashedNotes').mockResolvedValue([summary('a')]);
+    vi.spyOn(db, 'restoreTrashedNote').mockImplementation(async () => {
+      vi.mocked(db.getRecentNotes).mockResolvedValue(recents);
+    });
+    await mount();
+    append(' before trash');
+    vi.mocked(db.getRecentNotes).mockResolvedValue(recents.slice(1));
+    await click('[data-delete]');
+    await click('.move-trash-confirm');
+    expect(saved).toContain('before trash');
+    expect(state.editor.noteId).toBe(lastNote ? null : 'b');
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true })); });
+    await click('[aria-label="Restore a"]');
+    expect(db.restoreTrashedNote).toHaveBeenCalledWith('a');
+    await click('.trash-close');
+    await select('a');
+    expect(state.live!.getText()).toContain('before trash');
+    append(' after restore');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(saved).toContain('after restore');
+    expect(readActiveNoteSnapshot()).toMatchObject({ id: 'a', unsaved: false });
+    append(' flush on switch');
+    await select('b');
+    noteCache.delete('a');
+    await select('a');
+    expect(state.live!.getText()).toContain('after restore flush on switch');
+  });
 
+  it('discards a failed draft on switch and saves future edits on the original note', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mount();
+    vi.mocked(db.updateNote).mockRejectedValueOnce(new Error('Database busy'));
+    append(' discarded draft');
+    await select('b');
+    expect(readActiveNoteSnapshot()?.content).toContain('discarded draft');
+    await discard();
+    expect(state.editor.noteId).toBe('b');
+    expect(readActiveNoteSnapshot()?.id).toBe('b');
+    await select('a');
+    expect(state.live!.getText()).not.toContain('discarded draft');
+    expect(state.live!.getText()).toContain('old body');
+    append(' keep this');
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(db.updateNote).toHaveBeenCalledTimes(2);
+    expect(db.updateNote).toHaveBeenLastCalledWith('a', 'a', expect.stringContaining('old body keep this'), version);
+  });
+
+  it('preserves the original draft if the discard destination cannot be loaded', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mount();
+    vi.mocked(db.updateNote).mockRejectedValueOnce(new Error('Database busy'));
+    append(' still needed');
+    await select('b');
+    vi.mocked(db.getNote).mockRejectedValueOnce(new Error('Read failed'));
+    await discard();
+    expect(state.editor.noteId).toBe('a');
+    expect(state.live!.getText()).toContain('still needed');
+    expect(readActiveNoteSnapshot()).toMatchObject({ id: 'a', unsaved: true, content: expect.stringContaining('still needed') });
+    expect(host.querySelector('#conflict-dialog-title')).not.toBeNull();
+  });
+
+  it('does not discard newer edits made while the saved copy is loading', async () => {
+    vi.useFakeTimers();
+    await mount();
+    append(' first edit');
+    await click('button');
+    let finishRead!: (value: db.Note) => void;
+    vi.mocked(db.getNote).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    await discard();
+    append(' second edit');
+    await act(async () => finishRead({ ...summary('a'), content: doc('a', 'old body') }));
+    expect(state.live!.getText()).toContain('first edit second edit');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(db.updateNote).toHaveBeenLastCalledWith('a', 'a', expect.stringContaining('first edit second edit'), version);
+  });
 
   it('copies the entire emergency recovery document rather than its preview (B01)', async () => {
     vi.useFakeTimers();
@@ -97,4 +195,35 @@ describe('Audit save-conflict recovery regressions', () => {
     expect(vi.mocked(db.updateNote).mock.calls.some(call => call[2].includes('NEW PRECIOUS TEXT'))).toBe(true);
   });
 
+
+  it("reads a cold note only once and rejects stale metadata after a save", async () => {
+    vi.useFakeTimers(); await mount();
+    vi.mocked(db.getNote).mockClear();
+    await select("b");
+    expect(db.getNote).toHaveBeenCalledTimes(1);
+    const revision = "2026-03-01T00:00:00Z";
+    vi.mocked(db.updateNote).mockResolvedValueOnce(revision);
+    append(" LatestSaved");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(db.updateNote).toHaveBeenCalledWith("b","b",expect.stringContaining("LatestSaved"),version);
+    await act(async () => state.editor.onDocumentLoaded({ ...summary("b"), title:"stale" }));
+    expect(noteCache.peek("b")).toMatchObject({ content:expect.stringContaining("LatestSaved"), baseUpdatedAt:revision });
+    expect(readActiveNoteSnapshot()?.content).toContain("LatestSaved");
+    expect(state.editor.noteTitle).toBe("b");
+  });
+
+  it("recovers a competing edit separately without retrying against the original", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(db.updateNote).mockRejectedValueOnce(new Error("NOTE_REVISION_CONFLICT"));
+    await mount();
+    append(" local edit");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1300); });
+    const calls = vi.mocked(db.updateNote).mock.calls;
+    expect(calls.filter(([id]) => id === "a")).toHaveLength(1);
+    expect(calls.find(([id]) => id === "copy")?.[2]).toContain("local edit");
+    expect(state.editor.noteId).toBe("copy");
+    expect(state.live!.getText()).toContain("local edit");
+  });
 });

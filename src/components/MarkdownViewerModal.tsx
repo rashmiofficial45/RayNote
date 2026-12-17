@@ -14,8 +14,8 @@ import {
   Settings,
 } from "lucide-react";
 import { isMermaidLanguage, mountMermaidPreview } from "../editor/mermaidPreview";
-import { markdownToTipTapHtml } from "../editor/markdownUtils";
-import { extractTitleFromMarkdown } from "../lib/utils";
+import { ensureFirstLineHeading, markdownToTipTapHtml } from "../editor/markdownUtils";
+import { splitFrontmatter } from "../lib/utils";
 import { openSettingsWindow } from "../lib/db";
 import { copyToClipboard } from "../lib/clipboard";
 import { DocumentTickSlider } from "./DocumentTickSlider";
@@ -80,12 +80,26 @@ export function MarkdownViewerModal({
     return { words, chars, lines };
   }, [fileData?.content]);
 
-  const renderedHtml = useMemo(() => {
-    if (!fileData?.content) return "";
-    return DOMPurify.sanitize(markdownToTipTapHtml(fileData.content), {
+  const plainText = /\.txt$/i.test(fileData?.name ?? "");
+  const { renderedHtml, hasLocalImages } = useMemo(() => {
+    if (!fileData?.content || plainText) return { renderedHtml: "", hasLocalImages: false };
+    const { body } = splitFrontmatter(fileData.content);
+    const rendered = DOMPurify.sanitize(markdownToTipTapHtml(body), {
       USE_PROFILES: { html: true },
+      RETURN_DOM: true,
     });
-  }, [fileData?.content]);
+    if (!rendered) return { renderedHtml: "", hasLocalImages: false };
+    // Local paths are relative to the source file, never the WebView origin.
+    let hasLocalImages = false;
+    for (const image of Array.from(rendered.querySelectorAll("img"))) {
+      image.removeAttribute("srcset");
+      if (!/^(https?:|data:image\/)/i.test(image.getAttribute("src") ?? "")) {
+        hasLocalImages = true;
+        image.replaceWith(image.alt || image.getAttribute("src") || "Linked image");
+      }
+    }
+    return { renderedHtml: rendered.innerHTML, hasLocalImages };
+  }, [fileData, plainText]);
 
   useLayoutEffect(() => {
     const blocks = renderedRef.current?.querySelectorAll("pre > code[class]");
@@ -109,8 +123,12 @@ export function MarkdownViewerModal({
 
   const docTitle = useMemo(() => {
     if (!fileData) return "Untitled";
-    return extractTitleFromMarkdown(fileData.content, fileData.name);
-  }, [fileData]);
+    const fallback = fileData.name.replace(/\.(md|markdown|txt)$/i, "").trim() || "Untitled Note";
+    if (plainText) return fileData.content.split(/\r?\n|\r/, 1)[0].trim() || fallback;
+    const heading = ensureFirstLineHeading(fileData.content, fallback).split(/\r?\n/, 1)[0];
+    const title = DOMPurify.sanitize(markdownToTipTapHtml(heading), { RETURN_DOM: true });
+    return title?.textContent?.trim() || fallback;
+  }, [fileData, plainText]);
 
   if (!fileData) return null;
 
@@ -311,7 +329,12 @@ export function MarkdownViewerModal({
             });
           }
         }}>
-          {viewMode === "rendered" ? (
+          {viewMode === "rendered" && hasLocalImages && (
+            <p className="drop-prompt-desc" role="status">Linked images are unavailable in Quick View. Select the originals when importing this note.</p>
+          )}
+          {viewMode === "rendered" && plainText ? (
+            <div className="tiptap md-viewer-rendered" style={{ whiteSpace: "pre-wrap" }}>{fileData.content}</div>
+          ) : viewMode === "rendered" ? (
             <div
               ref={renderedRef}
               className="tiptap md-viewer-rendered"

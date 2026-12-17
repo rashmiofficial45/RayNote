@@ -1,3 +1,5 @@
+import { previewFromDocument } from "../lib/utils";
+import type { NoteSummary } from "../lib/db";
 import { clearFormatMemory } from "./formatMemory";
 /**
  * TipTap Note Editor Engine (Editor.tsx)
@@ -18,9 +20,10 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Extension, getMarkRange } from "@tiptap/core";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
 import { useEditor, EditorContent } from "@tiptap/react";
-import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, memo } from "react";
+import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useCallback, useState, useMemo, memo } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getExtensions } from "./extensions";
+import { parseMarkdownDocument, prepareImport, textDocument } from "./importDocument";
 import { SlashCommand } from "./SlashCommand";
 import { BottomToolbar } from "../components/BottomToolbar";
 import { FindBar } from "../components/FindBar";
@@ -32,7 +35,6 @@ import { DocumentTickSlider } from "../components/DocumentTickSlider";
 import { useBlockDrag } from "../extensions/useBlockDrag";
 import { getLastDragEndTime } from "../extensions/BlockSelection";
 import {
-  markdownToTipTapHtml,
   sliceToMarkdown,
 } from "./markdownUtils";
 import { noteCache, reconcileSnapshotWithDb } from "../lib/noteCache";
@@ -106,18 +108,19 @@ export const EditorCharCount = memo(function EditorCharCount({ editor }: { edito
 });
 
 interface EditorProps {
+  imageDropRef?: React.Ref<(file: File) => void>;
   initialContent?: string;
   content?: string;
   noteId: string;
   noteTitle?: string;
   onSetTitle?: (title: string) => void;
   onReadOnlyNoteChange?: (noteId: string | null) => void;
-  onUpdate: (id: string, content: string, titleHint?: string) => Promise<string | void> | string | void;
+  onUpdate: (id: string, content: string, titleHint?: string, previewHint?: string) => Promise<string | void> | string | void;
   onRecoverOrphan?: (content: string, sourceId?: string) => void | Promise<void> | any;
+  onDocumentLoaded?: (summary: NoteSummary) => void;
   onSwitchFailed?: (failedId: string, error: unknown) => void;
   onSwitchConflict?: (info: SwitchConflictInfo) => void;
   onInitialDocumentSettled?: (noteId: string, loaded: boolean) => void;
-  discardedNoteId?: string | null;
   zoomLevel?: number;
   showBlockControls?: boolean;
   isFullscreen?: boolean;
@@ -166,6 +169,7 @@ export function ensureHeadingOneForDoc(docData: any): any {
 }
 
 export function Editor({
+  imageDropRef,
   initialContent,
   content,
   noteId,
@@ -174,10 +178,10 @@ export function Editor({
   onReadOnlyNoteChange,
   onUpdate,
   onRecoverOrphan,
+  onDocumentLoaded,
   onSwitchFailed,
   onSwitchConflict,
   onInitialDocumentSettled,
-  discardedNoteId,
   zoomLevel,
   showBlockControls,
   isFullscreen = false,
@@ -203,14 +207,14 @@ export function Editor({
   onUpdateRef.current = onUpdate;
   const onSetTitleRef = useRef(onSetTitle);
   onSetTitleRef.current = onSetTitle;
+  const onDocumentLoadedRef = useRef(onDocumentLoaded);
+  onDocumentLoadedRef.current = onDocumentLoaded;
   const onSwitchFailedRef = useRef(onSwitchFailed);
   onSwitchFailedRef.current = onSwitchFailed;
   const onSwitchConflictRef = useRef(onSwitchConflict);
   onSwitchConflictRef.current = onSwitchConflict;
   const onInitialDocumentSettledRef = useRef(onInitialDocumentSettled);
   onInitialDocumentSettledRef.current = onInitialDocumentSettled;
-  const discardedNoteIdRef = useRef(discardedNoteId);
-  discardedNoteIdRef.current = discardedNoteId;
   const onNavigateToNoteRef = useRef(onNavigateToNote);
   onNavigateToNoteRef.current = onNavigateToNote;
 
@@ -328,9 +332,11 @@ export function Editor({
   // Track the active note ID internally to identify transitions (starts null so initial note mounts cleanly)
   const currentNoteIdRef = useRef<string | null>(null);
   const noteSwitchGenerationRef = useRef(0);
+  const installedRevisionRef = useRef<string | undefined>(undefined);
   const [installedDocument, setInstalledDocument] = useState<{ noteId: string; revision: number } | null>(null);
   const publishInstalledDocument = useCallback((id: string) => {
     currentNoteIdRef.current = id;
+    installedRevisionRef.current = noteCache.peek(id)?.baseUpdatedAt;
     setInstalledDocument(previous => ({ noteId: id, revision: (previous?.revision ?? 0) + 1 }));
   }, []);
 
@@ -346,11 +352,6 @@ export function Editor({
       debounceTimer.current = null;
     }
     firstPendingChangeTimeRef.current = null;
-
-    if (currentNoteIdRef.current && discardedNoteIdRef.current === currentNoteIdRef.current) {
-      isDirtyRef.current = false;
-      return Promise.resolve();
-    }
 
     if (isSavingRef.current) {
       saveAgainRef.current = true;
@@ -390,6 +391,7 @@ export function Editor({
     const docToSave = currentDoc;
 
     let strContent: string;
+    let preview: string;
     let title: string;
     let extractedTitle: string | undefined;
     try {
@@ -400,6 +402,7 @@ export function Editor({
         : (currentTitleRef.current || "Untitled");
       currentTitleRef.current = title;
       titleStore.setTitle(title);
+      preview = previewFromDocument(json);
       strContent = JSON.stringify(json);
     } catch (err) {
       console.error("Failed to serialize editor content:", err);
@@ -409,12 +412,12 @@ export function Editor({
     }
 
     // Update in-memory LRU cache immediately
-    noteCache.updateContent(currentId, strContent, title);
+    noteCache.updateContent(currentId, strContent, title, installedRevisionRef.current);
     noteCache.persistActiveToLocalStorage(currentId, strContent, noteCache.peek(currentId)?.baseUpdatedAt, true);
 
     const runCycle = async (): Promise<void> => {
       try {
-        const saveRes = await onUpdateRef.current(currentId, strContent, extractedTitle);
+        const saveRes = await onUpdateRef.current(currentId, strContent, extractedTitle, preview);
         consecutiveSaveFailuresRef.current = 0; // Reset counter on success
         isHalfOpenAttemptRef.current = false;
         if (halfOpenRetryTimerRef.current) {
@@ -433,6 +436,7 @@ export function Editor({
             if (isStillDirty) {
               noteCache.updateContent(currentId, recoveryContent, currentTitleRef.current);
             }
+            installedRevisionRef.current = saveRes;
             noteCache.setBaseUpdatedAt(currentId, saveRes, isStillDirty);
             noteCache.persistActiveToLocalStorage(currentId, recoveryContent, saveRes, isStillDirty);
           }
@@ -502,6 +506,7 @@ export function Editor({
    */
   const handleEditorUpdate = useCallback(
     (editorInstance: any) => {
+      if (!currentNoteIdRef.current) return;
       const currentDoc = editorInstance?.state?.doc;
       // Undo or backspace can restore the saved document before the debounce fires.
       // Refresh the title even when there is nothing to write.
@@ -582,6 +587,46 @@ export function Editor({
     []
   );
 
+  // The editor survives note changes. Bind every read and decode to the
+  // original editing session, including a switch away and back to the same ID.
+  const insertImage = useCallback((file: Blob, alt: string, dropPos?: number) => {
+    const target = editorRef.current;
+    const id = currentNoteIdRef.current;
+    const generation = noteSwitchGenerationRef.current;
+    const doc = target?.state.doc;
+    const selection = target?.state.selection;
+    const canInsert = () => id && target && !target.isDestroyed && target.isEditable &&
+      target.state.doc === doc && (dropPos !== undefined || target.state.selection.eq(selection)) &&
+      !readOnlyRef.current && editorRef.current === target &&
+      currentNoteIdRef.current === id && noteSwitchGenerationRef.current === generation;
+    if (!canInsert()) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = reader.result;
+      if (!canInsert() || typeof src !== "string" || !src) return;
+      const image = new Image();
+      image.onload = () => {
+        if (!canInsert()) return;
+        const available = Math.max(300, (target.view.dom.clientWidth || 600) - 32);
+        const width = Math.round(Math.min(image.naturalWidth || 500, available));
+        const attrs = { src, alt, width: width + "px", alignment: "center" };
+        const chain = target.chain().focus();
+        if (dropPos !== undefined && dropPos <= target.state.doc.content.size) {
+          chain.insertContentAt(dropPos, { type: "image", attrs }).run();
+        } else {
+          chain.setImage(attrs).run();
+        }
+      };
+      image.src = src;
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
+  useImperativeHandle(imageDropRef, () => file => {
+    insertImage(file, file.name || "Dropped image");
+  }, [insertImage]);
+
   /**
    * Single Persistent TipTap Editor Instance:
    * Notice: Dependency array is empty `[]`! The editor is created ONCE and stays mounted.
@@ -650,6 +695,11 @@ export function Editor({
         handlePaste: (_view, event) => {
           const clipboardData = event.clipboardData;
           if (!clipboardData) return false;
+          // Do not materialize clipboard blobs while the editor is locked or loading.
+          if (!editorRef.current?.isEditable || readOnlyRef.current || !currentNoteIdRef.current) {
+            event.preventDefault();
+            return true;
+          }
 
           // 1. Check if an image or screenshot was pasted directly
           let imageFile: File | Blob | null = null;
@@ -677,40 +727,7 @@ export function Editor({
 
           if (imageFile) {
             event.preventDefault();
-            const pasteNoteId = currentNoteIdRef.current;
-            const pasteGeneration = noteSwitchGenerationRef.current;
-            const pasteEditor = editorRef.current;
-
-            const reader = new FileReader();
-            reader.onload = (e) => {
-              const dataUrl = e.target?.result as string;
-              if (!dataUrl) return;
-
-              const img = new Image();
-              img.onload = () => {
-                if (
-                  pasteEditor &&
-                  !pasteEditor.isDestroyed &&
-                  editorRef.current === pasteEditor &&
-                  currentNoteIdRef.current === pasteNoteId &&
-                  noteSwitchGenerationRef.current === pasteGeneration
-                ) {
-                  const editorWidth = pasteEditor.view.dom.clientWidth || 600;
-                  const initialWidth = Math.round(
-                    Math.min(img.naturalWidth || 500, Math.max(300, editorWidth - 32))
-                  );
-
-                  pasteEditor.chain().focus().setImage({
-                    src: dataUrl,
-                    alt: (imageFile as File).name || "Pasted image",
-                    width: `${initialWidth}px`,
-                    alignment: "center",
-                  }).run();
-                }
-              };
-              img.src = dataUrl;
-            };
-            reader.readAsDataURL(imageFile);
+            insertImage(imageFile, (imageFile as File).name || "Pasted image");
             return true;
           }
 
@@ -718,49 +735,39 @@ export function Editor({
           const files = clipboardData.files;
           if (files && files.length > 0) {
             const file = files[0];
-            const isMdFile =
-              file.name.endsWith(".md") ||
-              file.name.endsWith(".markdown") ||
-              file.name.endsWith(".txt") ||
-              file.type.includes("markdown");
-
-            if (isMdFile) {
+            if (/\.(md|markdown|txt)$/i.test(file.name) || file.type.includes("markdown")) {
               event.preventDefault();
               const pasteNoteId = currentNoteIdRef.current;
               const pasteGeneration = noteSwitchGenerationRef.current;
-              const pasteEditor = editorRef.current;
-              file.text().then((mdText) => {
-                if (pasteEditor && !pasteEditor.isDestroyed && editorRef.current === pasteEditor &&
-                    currentNoteIdRef.current === pasteNoteId && noteSwitchGenerationRef.current === pasteGeneration) {
-                  const fallbackTitle = file.name.replace(/\.[^/.]+$/, "");
-                  const html = markdownToTipTapHtml(mdText, {
-                    ensureFirstLineH1: true,
-                    fallbackTitle,
-                  });
+              const target = editorRef.current;
+              const { doc, selection } = target.state;
+              file.text().then((content) => {
+                if (target.isDestroyed || !target.isEditable || readOnlyRef.current ||
+                    editorRef.current !== target || currentNoteIdRef.current !== pasteNoteId ||
+                    noteSwitchGenerationRef.current !== pasteGeneration ||
+                    target.state.doc !== doc || !target.state.selection.eq(selection)) return;
 
-                  const isBlankNote =
-                    editorRef.current.state.doc.textContent.trim().length === 0;
-                  const isAtStart =
-                    (editorRef.current.state.selection.from ?? 0) <= 2;
-
-                  if (isBlankNote) {
-                    editorRef.current.commands.setContent(html, { emitUpdate: true });
-                  } else if (isAtStart) {
-                    const firstNode = editorRef.current.state.doc.child(0);
-                    if (firstNode.textContent.trim().length === 0) {
-                      editorRef.current.chain()
-                        .deleteRange({ from: 0, to: firstNode.nodeSize })
-                        .insertContentAt(0, html)
-                        .run();
-                    } else {
-                      editorRef.current.commands.insertContent(html);
-                    }
-                  } else {
-                    editorRef.current.commands.insertContent(html);
-                  }
+                if (selection.$from.parent.type.spec.code) {
+                  target.view.dispatch(target.state.tr.insertText(content));
+                  return;
+                }
+                const imported = prepareImport({ name: file.name, content }, target.schema);
+                // Clipboard files have no access to sibling attachments. Keep
+                // their original source rather than inserting broken images.
+                const parsed = imported.images.size ? textDocument(content, imported.title) : imported.doc;
+                const first = doc.firstChild;
+                const emptyFirst = first && ["paragraph", "heading"].includes(first.type.name) && !first.content.size;
+                if (emptyFirst && doc.childCount === 1) {
+                  target.commands.setContent(parsed, { emitUpdate: true });
+                } else if (emptyFirst && selection.empty && selection.from === 1) {
+                  target.commands.insertContentAt({ from: 0, to: first.nodeSize }, parsed.content);
+                } else if (selection.node?.type.name === "image") {
+                  target.commands.insertContentAt(selection.to, parsed.content);
+                } else {
+                  target.commands.insertContent(parsed.content);
                 }
               }).catch((error) => {
-                console.error("Failed to read pasted Markdown file:", error);
+                console.error("Failed to read pasted file:", error);
               });
               return true;
             }
@@ -784,55 +791,8 @@ export function Editor({
           if (!imageFile) return false;
 
           event.preventDefault();
-          const pasteNoteId = currentNoteIdRef.current;
-          const pasteGeneration = noteSwitchGenerationRef.current;
-          const pasteEditor = editorRef.current;
-
           const coordinates = view.posAtCoords({ left: event.clientX, top: event.clientY });
-          const dropPos = coordinates ? coordinates.pos : undefined;
-
-          const reader = new FileReader();
-          reader.onload = (e) => {
-            const dataUrl = e.target?.result as string;
-            if (!dataUrl) return;
-
-            const img = new Image();
-            img.onload = () => {
-              if (
-                pasteEditor &&
-                !pasteEditor.isDestroyed &&
-                editorRef.current === pasteEditor &&
-                currentNoteIdRef.current === pasteNoteId &&
-                noteSwitchGenerationRef.current === pasteGeneration
-              ) {
-                const editorWidth = pasteEditor.view.dom.clientWidth || 600;
-                const initialWidth = Math.round(
-                  Math.min(img.naturalWidth || 500, Math.max(300, editorWidth - 32))
-                );
-
-                if (dropPos !== undefined) {
-                  pasteEditor.chain().focus().insertContentAt(dropPos, {
-                    type: "image",
-                    attrs: {
-                      src: dataUrl,
-                      alt: imageFile.name || "Dropped image",
-                      width: `${initialWidth}px`,
-                      alignment: "center",
-                    },
-                  }).run();
-                } else {
-                  pasteEditor.chain().focus().setImage({
-                    src: dataUrl,
-                    alt: imageFile.name || "Dropped image",
-                    width: `${initialWidth}px`,
-                    alignment: "center",
-                  }).run();
-                }
-              }
-            };
-            img.src = dataUrl;
-          };
-          reader.readAsDataURL(imageFile);
+          insertImage(imageFile, imageFile.name || "Dropped image", coordinates?.pos);
           return true;
         },
       },
@@ -876,79 +836,66 @@ export function Editor({
         // 1. If switching from an existing note, await full save & follow-up chain before switching ID or replacing doc
         // Make editor read-only during switch wait to prevent any edits from landing in limbo
         if (prevId && editor && !editor.isDestroyed) {
-          if (discardedNoteIdRef.current === prevId) {
-            isDirtyRef.current = false;
-            consecutiveSaveFailuresRef.current = 0;
-            isHalfOpenAttemptRef.current = false;
-            if (halfOpenRetryTimerRef.current) {
-              clearTimeout(halfOpenRetryTimerRef.current);
-              halfOpenRetryTimerRef.current = null;
-            }
-            saveStatusStore.setBlocked(false);
-            discardedNoteIdRef.current = null;
-          } else {
-            editor.setEditable(false, false);
-            editor.commands.clearBlockSelection?.();
-            if (scrollContainerRef.current) {
-              noteCache.updateScrollTop(prevId, scrollContainerRef.current.scrollTop);
-            }
-            try {
-              await saveNow();
-            } catch (err: any) {
-              console.error("Failed to flush edits before note switch:", err);
-            }
+          editor.commands.clearBlockSelection?.();
+          if (scrollContainerRef.current) {
+            noteCache.updateScrollTop(prevId, scrollContainerRef.current.scrollTop);
+          }
+          try {
+            await saveNow();
+          } catch (err: any) {
+            console.error("Failed to flush edits before note switch:", err);
+          }
 
-            const saveErr = lastSaveErrorRef.current;
-            const errMsg = String(saveErr?.message || saveErr || "");
-            const isMissingRow =
-              errMsg === "NOTE_NOT_FOUND" ||
-              errMsg.includes("NOTE_NOT_FOUND") ||
-              errMsg.includes("Query returned no rows") ||
-              errMsg.includes("QueryReturnedNoRows");
+          const saveErr = lastSaveErrorRef.current;
+          const errMsg = String(saveErr?.message || saveErr || "");
+          const isMissingRow =
+            errMsg === "NOTE_NOT_FOUND" ||
+            errMsg.includes("NOTE_NOT_FOUND") ||
+            errMsg.includes("Query returned no rows") ||
+            errMsg.includes("QueryReturnedNoRows");
 
-            if (isMissingRow) {
-              console.warn(`[switch] Note ${prevId} missing from SQLite during note switch. Routing to orphan recovery.`);
-              const currentContent = JSON.stringify(editor.getJSON());
-              let recoverySucceeded = false;
-              if (onRecoverOrphan) {
-                try {
-                  await onRecoverOrphan(currentContent, prevId);
-                  recoverySucceeded = true;
-                } catch (recoveryErr) {
-                  console.error("Orphan recovery failed during note switch:", recoveryErr);
-                }
+          if (isMissingRow) {
+            console.warn(`[switch] Note ${prevId} missing from SQLite during note switch. Routing to orphan recovery.`);
+            const currentContent = JSON.stringify(editor.getJSON());
+            let recoverySucceeded = false;
+            if (onRecoverOrphan) {
+              try {
+                await onRecoverOrphan(currentContent, prevId);
+                recoverySucceeded = true;
+              } catch (recoveryErr) {
+                console.error("Orphan recovery failed during note switch:", recoveryErr);
               }
-              if (recoverySucceeded) {
-                isDirtyRef.current = false;
-                consecutiveSaveFailuresRef.current = 0;
-                isHalfOpenAttemptRef.current = false;
-                if (halfOpenRetryTimerRef.current) {
-                  clearTimeout(halfOpenRetryTimerRef.current);
-                  halfOpenRetryTimerRef.current = null;
-                }
-                saveStatusStore.setBlocked(false);
-              } else {
-                console.warn(`[switch] Orphan recovery failed for note ${prevId}. Keeping dirty state and opening conflict modal.`);
-                // Keep isDirtyRef.current = true and keep localStorage snapshot intact
-                onSwitchConflictRef.current?.({
-                  failedNoteId: prevId,
-                  targetNoteId: noteId,
-                  content: currentContent,
-                  text: editor.getText(),
-                });
-                return;
+            }
+            if (recoverySucceeded) {
+              isDirtyRef.current = false;
+              consecutiveSaveFailuresRef.current = 0;
+              isHalfOpenAttemptRef.current = false;
+              if (halfOpenRetryTimerRef.current) {
+                clearTimeout(halfOpenRetryTimerRef.current);
+                halfOpenRetryTimerRef.current = null;
               }
-            } else if (isDirtyRef.current || consecutiveSaveFailuresRef.current >= 5) {
-              console.warn(`[switch] Note switch failed for note ${prevId}. Prompting user conflict options.`);
-              onSwitchFailedRef.current?.(prevId, saveErr || new Error("Failed to save editor content before switch"));
+              saveStatusStore.setBlocked(false);
+            } else {
+              console.warn(`[switch] Orphan recovery failed for note ${prevId}. Keeping dirty state and opening conflict modal.`);
+              // Keep isDirtyRef.current = true and keep localStorage snapshot intact
               onSwitchConflictRef.current?.({
                 failedNoteId: prevId,
                 targetNoteId: noteId,
-                content: JSON.stringify(editor.getJSON()),
+                content: currentContent,
                 text: editor.getText(),
               });
               return;
             }
+          } else if (isDirtyRef.current || consecutiveSaveFailuresRef.current >= 5) {
+            console.warn(`[switch] Note switch failed for note ${prevId}. Prompting user conflict options.`);
+            onSwitchFailedRef.current?.(prevId, saveErr || new Error("Failed to save editor content before switch"));
+            onSwitchConflictRef.current?.({
+              failedNoteId: prevId,
+              targetNoteId: noteId,
+              content: JSON.stringify(editor.getJSON()),
+              text: editor.getText(),
+            });
+            return;
           }
         }
 
@@ -993,7 +940,7 @@ export function Editor({
           // Pre-scan and await all code block languages before setContent so lowlight decorates on first render
           await preloadLanguagesForContent(rawContent);
           if (cancelled || editor.isDestroyed ||
-              (expectedDoc && editor.state.doc !== expectedDoc)) {
+              (expectedDoc && (currentNoteIdRef.current !== targetId || editor.state.doc !== expectedDoc))) {
             return;
           }
 
@@ -1001,7 +948,7 @@ export function Editor({
           try {
             docData = JSON.parse(rawContent);
           } catch {
-            docData = markdownToTipTapHtml(rawContent, { ensureFirstLineH1: true });
+            docData = parseMarkdownDocument(rawContent, editor.schema);
           }
 
           const container = scrollContainerRef.current;
@@ -1040,7 +987,9 @@ export function Editor({
 
           const revalidationDoc = editor.state.doc;
           // Background Stale-While-Revalidate: verify with SQLite without blocking UI
-          getNote(noteId)
+          // Verify boot snapshots against the complete row once. Later switches
+          // can use the revision to avoid transferring identical attachments.
+          getNote(noteId, prevId ? cached : undefined)
             .then(async (fullNote) => {
               if (currentNoteIdRef.current === noteId && !cancelled &&
                   !editor.isDestroyed && editor.state.doc === revalidationDoc) {
@@ -1078,9 +1027,15 @@ export function Editor({
                     await loadAndApplyDoc(fullNote.content, noteId, undefined, revalidationDoc);
                   if (applied) {
                     const scroll = scrollContainerRef.current?.scrollTop ?? cached.scrollTop;
+                    installedRevisionRef.current = fullNote.updated_at;
                     noteCache.set(noteId, fullNote.content, fullNote.updated_at, fullNote.title, scroll, false);
                     noteCache.persistActiveToLocalStorage(noteId, fullNote.content, fullNote.updated_at, false);
+                    const { content: _body, ...summary } = fullNote;
+                    onDocumentLoadedRef.current?.(summary);
                   }
+                } else if (reconciliation.action === "noop" && fullNote) {
+                  const { content: _body, ...summary } = fullNote;
+                  onDocumentLoadedRef.current?.(summary);
                 } else if (reconciliation.action === "evict_orphan") {
                   noteCache.delete(noteId);
                   clearActiveNoteSnapshot(noteId);
@@ -1102,16 +1057,18 @@ export function Editor({
               const applied = await loadAndApplyDoc(fullNote.content, noteId, 0);
               if (applied) {
                 noteCache.persistActiveToLocalStorage(noteId, fullNote.content, fullNote.updated_at, false);
+                const { content: _body, ...summary } = fullNote;
+                onDocumentLoadedRef.current?.(summary);
               }
             }
           } catch (err) {
             console.error("Failed to load note from SQLite:", err);
-            if (!cancelled && prevId) onSwitchFailedRef.current?.(prevId, err);
+            if (!cancelled && prevId) onSwitchFailedRef.current?.(prevId, err instanceof Error && err.name === "NoteUnavailableError" ? err : new Error("Failed to load note"));
           }
         }
       } catch (error) {
         console.error("Could not apply note document", error);
-        if (!cancelled && prevId) onSwitchFailedRef.current?.(prevId, error);
+        if (!cancelled && prevId) onSwitchFailedRef.current?.(prevId, new Error("Failed to load note"));
       } finally {
         if (!cancelled && editor && !editor.isDestroyed) {
           if (noteId) {
@@ -1377,7 +1334,7 @@ export function Editor({
   useEffect(() => {
     registerEditorFlush(async () => {
       await saveNow();
-      if (isDirtyRef.current && discardedNoteIdRef.current !== currentNoteIdRef.current) {
+      if (isDirtyRef.current) {
         throw lastSaveErrorRef.current || new Error("Unsaved changes could not be persisted");
       }
     });
@@ -1395,7 +1352,6 @@ export function Editor({
         titleStore.setTitle(title);
         lastSavedDocRef.current = live.state.doc;
         isDirtyRef.current = false;
-        discardedNoteIdRef.current = null;
         saveAgainRef.current = false;
         lastSaveErrorRef.current = null;
         consecutiveSaveFailuresRef.current = 0;
@@ -1408,10 +1364,18 @@ export function Editor({
     });
     registerEditorDiscard((id) => {
       if (currentNoteIdRef.current !== id) return;
-      discardedNoteIdRef.current = id;
+      // Retire only this installed document. Trash restores reuse the same ID,
+      // so persisting it as a discard flag would suppress future saves.
+      currentNoteIdRef.current = null;
+      noteSwitchGenerationRef.current += 1;
+      editorRef.current?.setEditable(false, false);
+      firstPendingChangeTimeRef.current = null;
       isDirtyRef.current = false;
       saveAgainRef.current = false;
       lastSaveErrorRef.current = null;
+      consecutiveSaveFailuresRef.current = 0;
+      isHalfOpenAttemptRef.current = false;
+      saveStatusStore.reset();
       if (debounceTimer.current) {
         clearTimeout(debounceTimer.current);
         debounceTimer.current = null;

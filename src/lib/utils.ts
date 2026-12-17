@@ -1,3 +1,20 @@
+import type { JSONContent } from "@tiptap/core";
+
+/** Reuse the editor's JSON during saves so image data is never parsed a second time. */
+export function previewFromDocument(doc: JSONContent): string {
+  let text = "";
+  const visit = (node: JSONContent) => {
+    if (node.text) text = (text ? text + " " + node.text : node.text.trimStart());
+    for (const child of node.content ?? []) {
+      if (text.trimEnd().length > 80) return;
+      visit(child);
+    }
+  };
+  visit(doc);
+  const preview = text.trim();
+  return preview.length > 80 ? preview.slice(0, 80) + "…" : preview || "New note";
+}
+
 export function getPreviewText(contentOrPreview: string): string {
   if (!contentOrPreview) return "New note";
   const trimmed = contentOrPreview.trim();
@@ -5,15 +22,7 @@ export function getPreviewText(contentOrPreview: string): string {
     return trimmed.length > 80 ? trimmed.slice(0, 80) + "…" : trimmed || "New note";
   }
   try {
-    const doc = JSON.parse(trimmed);
-    const texts: string[] = [];
-    function extractText(node: any) {
-      if (node.text) texts.push(node.text);
-      if (node.content) node.content.forEach(extractText);
-    }
-    extractText(doc);
-    const joined = texts.join(" ").trim();
-    return joined.length > 80 ? joined.slice(0, 80) + "…" : joined || "New note";
+    return previewFromDocument(JSON.parse(trimmed));
   } catch {
     return trimmed.length > 80 ? trimmed.slice(0, 80) + "…" : trimmed || "New note";
   }
@@ -29,33 +38,44 @@ export function getNoteTitle(title: string, previewOrContent?: string): string {
   return display.length > 40 ? display.slice(0, 40) + "…" : display;
 }
 
-/**
- * Extracts the title from a Markdown document.
- * Follows precedence:
- * 1. YAML frontmatter title: "..."
- * 2. Setext style header (Header\n=== or Header\n---)
- * 3. ATX style header (# Header, ## Header, etc.)
- * 4. The very first non-empty line of text (cleaned of markdown formatting)
- * 5. Fallback to filename without extension
- */
+/** Only strip a leading metadata mapping. Two Markdown thematic breaks can
+ * also surround ordinary paragraphs, which must never be discarded. */
+export function splitFrontmatter(text: string) {
+  const block = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  const unchanged = { body: text, title: "" };
+  if (!block) return unchanged;
+
+  let hasField = false;
+  let recognized = false;
+  let title = "";
+  for (const line of block[1].split(/\r?\n/)) {
+    if (/^\s*(?:#|$)/.test(line)) continue;
+    if (hasField && /^\s+/.test(line)) continue;
+    const field = /^([\w.-]+)[ \t]*:(?:[ \t]+(.*)|$)/.exec(line);
+    if (!field) return unchanged;
+    hasField = true;
+    recognized ||= /^(title|description|date|created|updated|author|tags|categories|aliases|layout|draft|published|slug)$/i.test(field[1]);
+    if (field[1].toLowerCase() !== "title") continue;
+    const value = (field[2] || "").trim();
+    const single = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value);
+    const double = /^("(?:[^"\\]|\\.)*")(?:\s+#.*)?$/.exec(value);
+    if (single) title = single[1].replace(/''/g, "'");
+    else if (double) {
+      try { title = JSON.parse(double[1]); } catch { return unchanged; }
+    } else if (/^["'|>]/.test(value)) return unchanged;
+    else title = value.replace(/\s+#.*$/, "");
+  }
+  return recognized ? { body: text.slice(block[0].length), title: title.trim() } : unchanged;
+}
+
 export function extractTitleFromMarkdown(text: string, fallbackFileName = "Untitled"): string {
   if (!text || !text.trim()) {
     const base = fallbackFileName.replace(/\.(md|markdown|txt)$/i, "").trim();
     return base || "Untitled Note";
   }
 
-  // 1. Check for YAML front matter (e.g. title: "...")
-  const frontMatterMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (frontMatterMatch) {
-    const frontMatter = frontMatterMatch[1];
-    const titleMatch = frontMatter.match(/(?:^|\n)title:\s*["']?([^"'\n\r]+)["']?/i);
-    if (titleMatch && titleMatch[1].trim()) {
-      return titleMatch[1].trim();
-    }
-  }
-
-  // Remove frontmatter if present to inspect the content lines
-  const cleanText = frontMatterMatch ? text.slice(frontMatterMatch[0].length) : text;
+  const { body: cleanText, title } = splitFrontmatter(text);
+  if (title && !/^#\s+\S/.test(cleanText.trimStart())) return title;
   const lines = cleanText.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {

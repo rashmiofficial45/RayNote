@@ -41,6 +41,7 @@ describe('Remaining App data-integrity and command regressions', () => {
     vi.spyOn(db, 'setAlwaysOnTop').mockResolvedValue();
     vi.spyOn(db, 'registerExitFlushHandler').mockReturnValue(undefined); vi.spyOn(db, 'registerPanelHideHandler').mockReturnValue(undefined);
     vi.spyOn(db, 'createNote').mockResolvedValue({ ...summary('copy'), content: doc('') });
+    vi.spyOn(db, 'createNoteWithContent').mockImplementation(async (title, content) => ({ ...summary('copy'), title, content }));
     vi.spyOn(db, 'updateNote').mockResolvedValue(version);
     vi.spyOn(db, 'deleteNote').mockResolvedValue();
     window.confirm = vi.fn().mockReturnValue(true);
@@ -95,7 +96,7 @@ describe('Remaining App data-integrity and command regressions', () => {
     expect(db.flushEditorNow).toHaveBeenCalled();
     expect(copyToClipboard).not.toHaveBeenCalled(); expect(downloadFile).not.toHaveBeenCalled(); expect(db.createNote).not.toHaveBeenCalled();
     await act(async () => { noteCache.set('a', doc('a', 'LATEST EDIT'), version, 'a'); flush.resolve(); await operation; });
-    if (action === 'onDuplicateNote') expect(vi.mocked(db.updateNote).mock.calls[0][2]).toContain('LATEST EDIT');
+    if (action === 'onDuplicateNote') expect(vi.mocked(db.createNoteWithContent).mock.calls[0][1]).toContain('LATEST EDIT');
     else if (action === 'onExportNote') expect(vi.mocked(downloadFile).mock.calls[0][1]).toContain('LATEST EDIT');
     else expect(vi.mocked(copyToClipboard).mock.calls[0][0]).toContain('LATEST EDIT');
   });
@@ -103,7 +104,7 @@ describe('Remaining App data-integrity and command regressions', () => {
   it('updates the duplicate first H1 to match its Copy metadata title (B13)', async () => {
     await mount(); await palette();
     await act(async () => { await state.palette.onDuplicateNote(); });
-    const [, copiedTitle, content] = vi.mocked(db.updateNote).mock.calls[0];
+    const [copiedTitle, content] = vi.mocked(db.createNoteWithContent).mock.calls[0];
     const first = JSON.parse(content).content[0];
     expect(first.type).toBe('heading');
     expect(first.content.map((n: any) => n.text ?? '').join('')).toBe(copiedTitle);
@@ -224,6 +225,14 @@ describe('Remaining App data-integrity and command regressions', () => {
     await act(async () => { await state.palette.onExportAllNotes(); });
     expect(calls).toEqual(['flushEditor', 'flushQueue', 'exportDb']);
   });
+  it('shows the partial export count when a note has an invalid image', async () => {
+    const message = 'Could not export note 2: Invalid image data URL. Exported 1 of 2 notes.';
+    vi.spyOn(db, 'exportAllNotesFromDb').mockRejectedValue(message);
+    await mount();
+    await palette();
+    await act(async () => { await state.palette.onExportAllNotes(); });
+    expect(host.textContent).toContain(message);
+  });
   it('retains every cached revision during recovery and saves a real heading title',async()=>{
     await mount();const old=doc('Original','old'),first=doc('First title','first new'),last=doc('Last title','LAST TYPING');
     noteCache.set('a',old,version,'Original',0,true);
@@ -290,4 +299,69 @@ describe('Remaining App data-integrity and command regressions', () => {
     await act(async()=>state.palette.onGoForward());expect(state.editor.noteId).toBe('b');
   });
 
+
+  it("creates a linked bold heading in one write and keeps the real revision", async () => {
+    const source = JSON.parse(doc("Original", "Body"));
+    const marks = [{ type: "bold" }, { type: "link", attrs: { href: "https://example.org" } }];
+    source.content[0].content[0].marks = marks;
+    await mount(); await palette();
+    noteCache.set("a", JSON.stringify(source), version, "Original");
+    await act(async () => state.palette.onDuplicateNote());
+    const [title, data] = vi.mocked(db.createNoteWithContent).mock.calls[0];
+    expect(title).toBe("Original (Copy)");
+    expect(JSON.parse(data).content[0].content).toEqual([
+      { type: "text", text: "Original", marks }, { type: "text", text: " (Copy)" }
+    ]);
+    expect(db.createNote).not.toHaveBeenCalled();
+    expect(db.updateNote).not.toHaveBeenCalled();
+    expect(noteCache.peek("copy")?.baseUpdatedAt).toBe(version);
+  });
+
+  it("does not create or select a blank note after a duplicate fails", async () => {
+    await mount(); await palette();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(db.createNoteWithContent).mockRejectedValueOnce(new Error("full"));
+    await act(async () => state.palette.onDuplicateNote());
+    expect(db.createNoteWithContent).toHaveBeenCalledOnce();
+    expect(db.createNote).not.toHaveBeenCalled();
+    expect(state.editor.noteId).toBe("a");
+  });
+
+  it.each(["onNextNote", "onPreviousNote"])("ignores a delayed %s after a newer selection", async action => {
+    await mount(); await palette();
+    const pending = deferred<string>();
+    vi.spyOn(db, "getAdjacentNote").mockReturnValue(pending.promise);
+    let operation!: Promise<void>;
+    await act(async () => { operation = state.palette[action](); });
+    expect(db.getAdjacentNote).toHaveBeenCalledOnce();
+    await act(async () => (window as any).__RAYNOTE_SELECT_NOTE__("c", summary("c")));
+    await act(async () => { pending.resolve("b"); await operation; });
+    expect(state.editor.noteId).toBe("c");
+  });
+
+  it("routes the configured Export All shortcut once and ignores repeats and composition", async () => {
+    localStorage.setItem("notefast_commands_config", JSON.stringify([{ id: "export-all", hotkey: "⌘J" }]));
+    const exportAll = vi.spyOn(db, "exportAllNotesFromDb").mockResolvedValue("done");
+    await mount();
+    const press = (args: KeyboardEventInit) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key:"j", code:"KeyJ", metaKey:true, ...args }));
+    });
+    await press({ isComposing: true }); await press({ repeat:true });
+    expect(exportAll).not.toHaveBeenCalled();
+    await press({});
+    expect(exportAll).toHaveBeenCalledOnce();
+  });
+
+  it("bounds concurrent Trash calls and finishes the whole library", async () => {
+    await mount(); await palette();
+    vi.spyOn(db, "getAllNotes").mockResolvedValue(Array.from({ length: 65 }, (_, i) => summary(String(i))));
+    let pending = 0, peak = 0;
+    vi.mocked(db.deleteNote).mockImplementation(async () => {
+      peak = Math.max(peak, ++pending);
+      await Promise.resolve(); --pending;
+    });
+    await act(async () => state.palette.onPromptClearAllNotes());
+    expect(db.deleteNote).toHaveBeenCalledTimes(65);
+    expect(peak).toBeLessThanOrEqual(16);
+  });
 });
