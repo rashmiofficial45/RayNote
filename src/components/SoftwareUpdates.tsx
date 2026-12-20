@@ -5,8 +5,8 @@ import { copyToClipboard } from "../lib/clipboard";
 import { safeOpenUrl } from "../lib/linkUtils";
 import { checkForAppUpdate, installAppUpdate, type UpdateStatus } from "../lib/appUpdates";
 
-const brewCommand = "brew update && brew install --cask --force rashmiofficial45/raynote/raynote";
-const latestRelease = "https://github.com/rashmiofficial45/RayNote/releases/latest";
+const brewCommand = 'HOMEBREW_NO_AUTO_UPDATE=1 brew tap rashmiofficial45/raynote && git -C "$(brew --repo rashmiofficial45/raynote)" pull --ff-only && HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask --force rashmiofficial45/raynote/raynote';
+const latestInstaller = "https://github.com/rashmiofficial45/RayNote/releases/latest/download/rayNote.dmg";
 
 function ManualUpdate() {
   const [linkFailed, setLinkFailed] = useState(false);
@@ -14,7 +14,7 @@ function ManualUpdate() {
   return (
     <details className="settings-manual-update" onToggle={() => setResult(null)}>
       <summary><ChevronRight size={13} aria-hidden="true" />Update manually</summary>
-      <p>Copy the command, quit RayNote, then paste it into Terminal. Homebrew replaces the app in Applications. Your notes are stored separately.</p>
+      <p>Copy the command, quit RayNote, then paste it into Terminal. This refreshes the RayNote tap and replaces the app in Applications. Your notes are stored separately.</p>
       <div className="settings-brew">
         <code>{brewCommand}</code>
         <button type="button" aria-label="Copy Homebrew update command"
@@ -26,11 +26,11 @@ function ManualUpdate() {
         {result === "copied" && <span className="sr-only">Command copied</span>}
         {result === "failed" && <p>Select the command and press ⌘C to copy it.</p>}
       </div>
-      <a href={latestRelease} onClick={event => {
+      <a href={latestInstaller} onClick={event => {
         event.preventDefault();
-        void safeOpenUrl(latestRelease).then(opened => setLinkFailed(!opened));
-      }}>Download the latest release without Homebrew ↗</a>
-      {linkFailed && <p role="alert">Open this address in your browser <code>{latestRelease}</code></p>}
+        void safeOpenUrl(latestInstaller).then(opened => setLinkFailed(!opened));
+      }}>Download the latest DMG without Homebrew ↗</a>
+      {linkFailed && <p role="alert">Open this address in your browser <code>{latestInstaller}</code></p>}
     </details>
   );
 }

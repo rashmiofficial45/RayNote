@@ -113,12 +113,12 @@ describe("Software Updates", () => {
     expect(host.querySelector(".settings-manual-update")).not.toBeNull();
   });
 
-  it("keeps a copyable update and release link available without the updater", async () => {
+  it("offers a tap-specific command and the latest universal DMG without the updater", async () => {
     await renderStatus({ kind: "unavailable" });
     expect(host.querySelector(".settings-action-btn")).toBeNull();
     expect(safeOpenUrl).not.toHaveBeenCalled();
     const command = host.querySelector("code")!.textContent;
-    expect(command).toBe("brew update && brew install --cask --force rashmiofficial45/raynote/raynote");
+    expect(command).toBe('HOMEBREW_NO_AUTO_UPDATE=1 brew tap rashmiofficial45/raynote && git -C "$(brew --repo rashmiofficial45/raynote)" pull --ff-only && HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask --force rashmiofficial45/raynote/raynote');
     const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     try {
       await act(async () => host.querySelector("button")!.click());
@@ -128,7 +128,7 @@ describe("Software Updates", () => {
       write.mockRestore();
     }
     await act(async () => host.querySelector("a")!.click());
-    expect(safeOpenUrl).toHaveBeenCalledWith("https://github.com/rashmiofficial45/RayNote/releases/latest");
+    expect(safeOpenUrl).toHaveBeenCalledWith("https://github.com/rashmiofficial45/RayNote/releases/latest/download/rayNote.dmg");
     expect(invoke).not.toHaveBeenCalled();
   });
 
