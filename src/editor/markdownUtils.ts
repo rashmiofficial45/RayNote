@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, type Tokens } from "marked";
 import { noteContentToMarkdown, splitFrontmatter } from "../lib/utils";
 import type { Slice } from "@tiptap/pm/model";
 import type { Editor } from "@tiptap/core";
@@ -116,6 +116,33 @@ export function markdownToTipTapHtml(
   return typeof content === "string" ? content : content.innerHTML;
 }
 
+// Handle task headings during rendering. A document-wide walkTokens pass
+// builds an array of callback results for every block and inline token.
+class NoteRenderer extends marked.Renderer {
+  override listitem(item: Tokens.ListItem): string {
+    if (item.task) normalizeTaskHeading(item);
+    return super.listitem(item);
+  }
+}
+
+function normalizeTaskHeading(token: Tokens.ListItem) {
+  // Marked treats the heading after a GFM checkbox as plain text.
+  // Inspect the raw token so an escaped literal "\##" stays text.
+  if (!token.tokens?.length) return;
+  const match = /^(#{1,3})[ \t]+/.exec(token.text);
+  if (!match) return;
+  const first = token.tokens[0];
+  const checkbox = first.type === "paragraph" ? first.tokens?.[0] : first;
+  if (checkbox?.type !== "checkbox") return;
+  const body = first.type === "paragraph" ? first : token.tokens[1];
+  if (!body || (body.type !== "paragraph" && body.type !== "text")) return;
+  const text = body.text.replace(/^\[[xX ]\]\s+/, "").slice(match[0].length);
+  token.tokens.splice(0, first === body ? 1 : 2, checkbox, {
+    type: "heading", depth: match[1].length, raw: body.raw, text,
+    tokens: marked.Lexer.lexInline(text),
+  });
+}
+
 /** Keep the normalized DOM for schema-based imports. This avoids serializing
  * and reparsing the full HTML, particularly expensive with embedded images. */
 export function markdownToTipTapContent(
@@ -135,23 +162,7 @@ export function markdownToTipTapContent(
     gfm: true,
     breaks: true,
     async: false,
-    walkTokens(token) {
-      // Marked treats the heading after a GFM checkbox as plain text.
-      // Inspect the raw token so an escaped literal "\##" stays text.
-      if (token.type !== "list_item" || !token.task || !token.tokens?.length) return;
-      const match = /^(#{1,3})[ \t]+/.exec(token.text);
-      if (!match) return;
-      const first = token.tokens[0];
-      const checkbox = first.type === "paragraph" ? first.tokens?.[0] : first;
-      if (checkbox?.type !== "checkbox") return;
-      const body = first.type === "paragraph" ? first : token.tokens[1];
-      if (!body || (body.type !== "paragraph" && body.type !== "text")) return;
-      const text = body.text.replace(/^\[[xX ]\]\s+/, "").slice(match[0].length);
-      token.tokens.splice(0, first === body ? 1 : 2, checkbox, {
-        type: "heading", depth: match[1].length, raw: body.raw, text,
-        tokens: marked.Lexer.lexInline(text),
-      });
-    },
+    renderer: new NoteRenderer(),
   }) as string;
 
   // Convert marked task lists into TipTap schema format:
