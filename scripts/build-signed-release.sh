@@ -122,9 +122,11 @@ if [[ "$RAYNOTE_RELEASE_MODE" == notarized ]]; then
   spctl --assess --type open --context context:primary-signature -vv "$dmg"
 fi
 
-# Keep both existing download names for clients that choose by processor.
+# GitHub's latest/download link needs the same name on every stable release.
+# Keep the versioned names for older clients and the Homebrew tap.
+cp "$dmg" "$out/rayNote.dmg"
 cp "$dmg" "$out/rayNote_${version}_x64.dmg"
 (
   cd "$out"
-  shasum -a 256 "rayNote_${version}_aarch64.dmg" "rayNote_${version}_x64.dmg" rayNote.app.tar.gz rayNote.app.tar.gz.sig latest.json > SHA256SUMS
+  shasum -a 256 rayNote.dmg "rayNote_${version}_aarch64.dmg" "rayNote_${version}_x64.dmg" rayNote.app.tar.gz rayNote.app.tar.gz.sig latest.json > SHA256SUMS
 )

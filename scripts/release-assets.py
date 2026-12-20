@@ -126,8 +126,9 @@ def github_json(repo, path):
 
 def publish(repo, tag, output):
     version = parse_tag(tag)
+    installers = {"rayNote.dmg", f"rayNote_{tag[1:]}_aarch64.dmg", f"rayNote_{tag[1:]}_x64.dmg"}
     expected_names = {
-        f"rayNote_{tag[1:]}_aarch64.dmg", f"rayNote_{tag[1:]}_x64.dmg",
+        *installers,
         UPDATE_ARCHIVE, UPDATE_ARCHIVE + ".sig", "latest.json",
     }
     actual_names = {path.name for path in output.iterdir() if path.is_file()}
@@ -137,6 +138,8 @@ def publish(repo, tag, output):
                    (output / "SHA256SUMS").read_text(encoding="utf-8").splitlines())
     if digests.keys() != expected_names:
         raise SystemExit("Release checksum names do not match the expected assets.")
+    if len({digests[name] for name in installers}) != 1:
+        raise SystemExit("All download names must contain the same universal installer.")
 
     digests["SHA256SUMS"] = hashlib.sha256((output / "SHA256SUMS").read_bytes()).hexdigest()
     for name, expected_digest in digests.items():
