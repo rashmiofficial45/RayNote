@@ -2034,7 +2034,93 @@ pre.notefast-code-block:hover {
   }
 }
 
+/* The editor dock samples the note once per capsule. Keep the controls sharp
+   and let the existing pointer glint travel around the rim. */
+.bottom-toolbar-corner-container {
+  --dock-tint: 0 0 0;
+  --dock-opacity: calc(72% - var(--window-clarity, 0%) * .18);
+  --dock-rim: rgb(0 0 0 / 80%);
+  --dock-shine: rgb(0 0 0 / 38%);
+  --dock-ink: #d7d8df;
+  --dock-shadow: rgb(0 0 0 / 23%);
+}
+
+:is(.light, [data-theme="light"], [data-resolved-theme="light"]) .bottom-toolbar-corner-container {
+  --dock-tint: 255 255 255;
+  --dock-opacity: calc(64% - var(--window-clarity, 0%) * .12);
+  --dock-rim: rgb(var(--dock-tint) / 80%);
+  --dock-shine: white;
+  --dock-ink: #222531;
+  --dock-shadow: rgb(32 36 52 / 16%);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :is(.format-dock-strip, .format-dock-options:where([data-group="headings"]), :where(.is-menu-open) .format-corner-btn) {
+    --format-filter: blur(14px) saturate(175%);
+    border-color: var(--dock-rim);
+    background:
+      radial-gradient(ellipse 62px 5px at var(--glint, 23%) 0%, var(--dock-shine), transparent),
+      radial-gradient(ellipse 48px 4px at calc(100% - var(--glint, 23%)) 100%, var(--dock-rim), transparent),
+      linear-gradient(160deg, rgb(var(--dock-tint) / 15%), transparent 40%, rgb(var(--dock-tint) / 6%)),
+      rgb(var(--dock-tint) / var(--dock-opacity)) padding-box;
+    box-shadow:
+      inset 0 1px 1px var(--dock-shine),
+      inset 0 -1px 1px var(--dock-rim),
+      inset 0 0 6px rgb(var(--dock-tint) / 9%),
+      0 1px 2px var(--dock-shadow), 0 5px 15px var(--dock-shadow);
+  }
+
+  /* One continuous tint through the rounded edge. Transparent borders
+     retain control spacing without drawing a second contour. */
+  [data-resolved-theme="dark"] :where(.format-dock-strip, .format-dock-options[data-group="headings"], .is-menu-open .format-corner-btn) {
+    --format-filter: blur(7px) saturate(165%);
+    background: radial-gradient(ellipse 86px 34px at var(--glint, 25%) 0%,
+      rgb(0 0 0 / var(--dock-opacity)), rgb(0 0 0 / calc(var(--dock-opacity) + 12%))) border-box;
+    border-color: transparent;
+    box-shadow: 0 5px 16px var(--dock-shadow);
+  }
+
+  /* Opposing curved edges stay visible even with Reduce Motion enabled.
+     The bridge is decorative and never intercepts a click in the gap. */
+  @media (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) {
+    [data-resolved-theme="dark"] .bottom-toolbar-expanded-menu:has(.format-dock-options[data-group="headings"])::after {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      bottom: calc(100% - 1px);
+      left: 50%;
+      width: 76px;
+      height: 8px;
+      translate: -50% 0;
+      clip-path: path("M0 0 C24 0 26 3 38 3 S52 0 76 0 Z M0 8 C24 8 26 5 38 5 S52 8 76 8 Z");
+      background: rgb(0 0 0 / var(--dock-opacity));
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      [data-resolved-theme="dark"] .bottom-toolbar-expanded-menu:has(.format-dock-options[data-group="headings"])::after {
+        animation: dock-separate 300ms ease-out;
+      }
+
+      [data-resolved-theme="dark"] .bottom-toolbar-corner-container .format-dock-options[data-group="headings"] {
+        transform-origin: bottom center;
+        animation: dock-lift 340ms ease-out;
+      }
+    }
+  }
+}
+
+@keyframes dock-separate {
+  0%, 35% { clip-path: path("M0 0 C24 0 14 6 38 6 S52 0 76 0 Z M0 8 C24 8 14 2 38 2 S52 8 76 8 Z"); }
+}
+
+@keyframes dock-lift {
+  from { translate: 0 9px; transform: translateX(-50%) scale(.88, .78); }
+  65% { translate: 0 -1px; transform: translateX(-50%) scale(1.01, 1.02); }
+  to { translate: 0; transform: translateX(-50%); }
+}
+
 .format-dock-strip {
+  position: relative;
   container: format-strip / inline-size;
   display: grid;
   grid-template-columns: repeat(9, minmax(0, 1fr));
@@ -2055,10 +2141,19 @@ pre.notefast-code-block:hover {
   color: #d6d7df;
 }
 
-[data-theme="dark"] .format-dock-strip .toolbar-btn.is-active {
+.bottom-toolbar-corner-container :is(.format-dock-strip, .format-dock-options[data-group="headings"]) .toolbar-btn {
+  color: var(--dock-ink);
+}
+
+.bottom-toolbar-corner-container :is(.format-dock-strip, .format-dock-options[data-group="headings"]) .toolbar-btn.is-active {
   color: white;
-  background: color-mix(in srgb, var(--color-accent) 42%, #33343b);
-  border-color: rgb(255 255 255 / 14%);
+  background: color-mix(in srgb, var(--color-accent) 62%, #14233e);
+  border-color: rgb(var(--dock-tint) / 25%);
+  box-shadow: inset 0 1px 2px rgb(var(--dock-tint) / 21%), 0 1px 3px rgb(0 0 0 / 12%);
+}
+
+[data-resolved-theme="dark"] .bottom-toolbar-corner-container :is(.format-dock-strip, .format-dock-options[data-group="headings"]) .toolbar-btn.is-active {
+  border-color: transparent;
   box-shadow: none;
 }
 
@@ -2141,9 +2236,15 @@ pre.notefast-code-block:hover {
   --format-panel-shadow: 0 6px 18px rgb(55 43 23 / 14%);
 }
 
+/* Keep the dock black when the system disables transparency. */
+[data-resolved-theme="dark"] .bottom-toolbar-corner-container {
+  --format-material: 0 0 0;
+}
+
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :is(.title-bar-right, .format-dock-strip, .format-dock-options, .format-corner-btn) {
     background: rgb(var(--format-material));
+    border-color: var(--format-panel-rim);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
@@ -2174,6 +2275,20 @@ pre.notefast-code-block:hover {
 }
 
 .format-dock-options .toolbar-btn { width: 36px; height: 34px; }
+
+.format-dock-options[data-group="headings"] {
+  padding: 3px;
+  border-radius: 999px;
+}
+
+.format-dock-options[data-group="headings"] .expanded-toolbar-row {
+  gap: 2px;
+}
+
+.format-dock-options[data-group="headings"] .toolbar-btn {
+  width: 30px;
+  height: 30px;
+}
 
 .editor-highlight-options {
   display: grid;

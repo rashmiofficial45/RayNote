@@ -9,6 +9,7 @@ import {
   Heading,
   Heading1,
   Heading2,
+  Heading3,
   List,
   ListOrdered,
   CheckSquare,
@@ -155,6 +156,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
           isCode: false,
           isHeading1: false,
           isHeading2: false,
+          isHeading3: false,
           isBulletList: false,
           isOrderedList: false,
           isTaskList: false,
@@ -177,6 +179,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
         isCode: ed.isActive("code"),
         isHeading1: ed.isActive("heading", { level: 1 }),
         isHeading2: ed.isActive("heading", { level: 2 }),
+        isHeading3: ed.isActive("heading", { level: 3 }),
         isBulletList: ed.isActive("bulletList"),
         isOrderedList: ed.isActive("orderedList"),
         isTaskList: ed.isActive("taskList"),
@@ -199,6 +202,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
     formatState?.isCode ||
     formatState?.isHeading1 ||
     formatState?.isHeading2 ||
+    formatState?.isHeading3 ||
     formatState?.isBulletList ||
     formatState?.isOrderedList ||
     formatState?.isTaskList ||
@@ -238,7 +242,7 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
       {isMenuOpen && (
         <div id="editor-format-menu" className="bottom-toolbar-expanded-menu" role="group" aria-label="Editor formatting">
           <div {...updateGlass} className="format-dock-strip">
-            {groupButton("headings", "Headings", <Heading size={16} />, formatState?.isHeading1 || formatState?.isHeading2)}
+            {groupButton("headings", "Headings", <Heading size={16} />, formatState?.isHeading1 || formatState?.isHeading2 || formatState?.isHeading3)}
             {groupButton("text", "Text styles", <Italic size={16} />, formatState?.isBold || formatState?.isItalic || formatState?.isUnderline || formatState?.isStrike)}
             {groupButton("highlight", "Highlight options", <HighlightIcon size={16} />, formatState?.isHighlight)}
             <button
@@ -275,27 +279,28 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
           </div>
 
           {group && (
-            <div id="editor-format-options" {...updateGlass} className="format-dock-options" role="group" aria-label="Format options">
+            <div id="editor-format-options" {...updateGlass} className="format-dock-options" data-group={group} role="group" aria-label="Format options">
               {group === "headings" && (
                 <div className="expanded-toolbar-row" role="group" aria-label="Heading levels">
-                  <button
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => smartToggleBlockFormat(editor, "heading1")}
-                    className={`toolbar-btn ${formatState?.isHeading1 ? "is-active" : ""}`}
-                    aria-pressed={formatState?.isHeading1 ?? false}
-                    title={formatTitle("Heading 1", "heading1", "⌘⌥1")}
-                  >
-                    <Heading1 size={14} />
-                  </button>
-                  <button
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => smartToggleBlockFormat(editor, "heading2")}
-                    className={`toolbar-btn ${formatState?.isHeading2 ? "is-active" : ""}`}
-                    aria-pressed={formatState?.isHeading2 ?? false}
-                    title={formatTitle("Heading 2", "heading2", "⌘⌥2")}
-                  >
-                    <Heading2 size={14} />
-                  </button>
+                  {([
+                    [Heading1, "heading1", formatState?.isHeading1],
+                    [Heading2, "heading2", formatState?.isHeading2],
+                    [Heading3, "heading3", formatState?.isHeading3],
+                  ] as const).map(([Icon, command, active], index) => {
+                    const level = index + 1;
+                    return (
+                      <button
+                        key={command}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => smartToggleBlockFormat(editor, command)}
+                        className={`toolbar-btn ${active ? "is-active" : ""}`}
+                        aria-pressed={active ?? false}
+                        title={formatTitle(`Heading ${level}`, command, `⌘⌥${level}`)}
+                      >
+                        <Icon size={14} />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               {group === "text" && (

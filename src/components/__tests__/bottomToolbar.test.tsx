@@ -90,6 +90,7 @@ describe("BottomToolbar UI Component", () => {
     ["Inline Code", "code", null],
     ["Heading 1", "h1", "Headings"],
     ["Heading 2", "h2", "Headings"],
+    ["Heading 3", "h3", "Headings"],
     ["Bullet List", "ul", "Lists"],
     ["Numbered List", "ol", "Lists"],
     ["Task List", 'ul[data-type="taskList"]', "Lists"],
@@ -109,6 +110,23 @@ describe("BottomToolbar UI Component", () => {
     output.innerHTML = editor.getHTML();
     expect(output.querySelector(selector)).not.toBeNull();
     if (label === "Divider") expect(output.textContent).toContain("Initial editor text");
+  });
+
+  it("keeps H3 selected when applying a checklist from the formatting bar", () => {
+    editor.commands.setTextSelection(3);
+    act(() => root.render(<BottomToolbar editor={editor} />));
+    const click = (selector: string) => {
+      act(() => container.querySelector<HTMLButtonElement>(selector)!.click());
+    };
+    click(".format-corner-btn");
+    click('[aria-label="Headings"]');
+    click('button[title^="Heading 3"]');
+    click('[aria-label="Lists"]');
+    click('button[title^="Task List"]');
+    expect(editor.isActive("taskList")).toBe(true);
+    expect(editor.isActive("heading", { level: 3 })).toBe(true);
+    click('[aria-label="Headings"]');
+    expect(container.querySelector('button[title^="Heading 3"]')?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("preserves selected text when opening the dock and applies and clears highlighting", () => {
