@@ -135,6 +135,23 @@ export function markdownToTipTapContent(
     gfm: true,
     breaks: true,
     async: false,
+    walkTokens(token) {
+      // Marked treats the heading after a GFM checkbox as plain text.
+      // Inspect the raw token so an escaped literal "\##" stays text.
+      if (token.type !== "list_item" || !token.task || !token.tokens?.length) return;
+      const match = /^(#{1,3})[ \t]+/.exec(token.text);
+      if (!match) return;
+      const first = token.tokens[0];
+      const checkbox = first.type === "paragraph" ? first.tokens?.[0] : first;
+      if (checkbox?.type !== "checkbox") return;
+      const body = first.type === "paragraph" ? first : token.tokens[1];
+      if (!body || (body.type !== "paragraph" && body.type !== "text")) return;
+      const text = body.text.replace(/^\[[xX ]\]\s+/, "").slice(match[0].length);
+      token.tokens.splice(0, first === body ? 1 : 2, checkbox, {
+        type: "heading", depth: match[1].length, raw: body.raw, text,
+        tokens: marked.Lexer.lexInline(text),
+      });
+    },
   }) as string;
 
   // Convert marked task lists into TipTap schema format:

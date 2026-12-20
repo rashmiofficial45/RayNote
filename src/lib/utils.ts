@@ -198,7 +198,9 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
           const items = (node.content || []).map((item: any) => {
             const lines: string[] = [];
             (item.content || []).forEach((child: any, idx: number) => {
-              if (child.type === "paragraph") {
+              if (idx === 0 && child.type === "heading") {
+                lines.push(`${indent}- ${serializeNode(child).trimEnd()}`);
+              } else if (child.type === "paragraph") {
                 const text = (child.content || []).map(serializeInline).join("");
                 if (idx === 0) {
                   lines.push(`${indent}- ${text}`);
@@ -223,7 +225,9 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
             const indentPrefix = " ".repeat(prefix.length);
             const lines: string[] = [];
             (item.content || []).forEach((child: any, cIdx: number) => {
-              if (child.type === "paragraph") {
+              if (cIdx === 0 && child.type === "heading") {
+                lines.push(`${indent}${prefix}${serializeNode(child).trimEnd()}`);
+              } else if (child.type === "paragraph") {
                 const text = (child.content || []).map(serializeInline).join("");
                 if (cIdx === 0) {
                   lines.push(`${indent}${prefix}${text}`);
@@ -247,7 +251,9 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
             const prefix = `- ${checked} `;
             const lines: string[] = [];
             (item.content || []).forEach((child: any, idx: number) => {
-              if (child.type === "paragraph") {
+              if (idx === 0 && child.type === "heading") {
+                lines.push(`${indent}${prefix}${serializeNode(child).trimEnd()}`);
+              } else if (child.type === "paragraph") {
                 const text = (child.content || []).map(serializeInline).join("");
                 if (idx === 0) {
                   lines.push(`${indent}${prefix}${text}`);

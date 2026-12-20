@@ -1248,6 +1248,16 @@ html[data-smooth-caret="false"] .tiptap {
   padding: 0;
 }
 
+/* Inline headings share the first line with the native list marker. */
+.tiptap li > :is(h1, h2, h3):first-child {
+  display: inline;
+  margin: 0;
+}
+
+.tiptap li:has(> h1:first-child)::marker { font-size: 1.7rem; }
+.tiptap li:has(> h2:first-child)::marker { font-size: 1.3rem; }
+.tiptap li:has(> h3:first-child)::marker { font-size: 1.1rem; }
+
 .tiptap li strong,
 .tiptap li b {
   font-weight: 650;
@@ -1308,6 +1318,14 @@ html[data-smooth-caret="false"] .tiptap {
   margin-top: 4px;
 }
 
+/* Center the checkbox on the first heading line, including wrapped tasks. */
+.tiptap ul[data-type="taskList"] li > div > :is(h1, h2, h3):first-child {
+  margin: 0;
+}
+.tiptap li:has(> div > h1:first-child) > label { margin-top: calc(1.105rem - 8px); }
+.tiptap li:has(> div > h2:first-child) > label { margin-top: calc(0.8775rem - 8px); }
+.tiptap li:has(> div > h3:first-child) > label { margin-top: calc(0.77rem - 8px); }
+
 .tiptap ul[data-type="taskList"] li > label input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
@@ -1338,7 +1356,7 @@ html[data-smooth-caret="false"] .tiptap {
   transform: rotate(45deg);
 }
 
-.tiptap ul[data-type="taskList"] li[data-checked="true"] > div > p {
+.tiptap ul[data-type="taskList"] li[data-checked="true"] > div > :is(p, h1, h2, h3) {
   text-decoration: none;
   color: var(--text-muted);
   opacity: 0.65;

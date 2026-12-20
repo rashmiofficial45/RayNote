@@ -19,8 +19,7 @@ export type MarkKind = "bold" | "italic" | "underline" | "strike" | "highlight" 
 
 /**
  * Global attribute extension allowing nodes to store their previous formatting block type.
- * When a user formats an ordered list as Heading 1, the heading remembers it was an ordered list.
- * Toggling off Heading 1 returns to the ordered list instead of dropping to an unformatted paragraph.
+ * Wrapping a heading in a list preserves the heading directly in the document.
  */
 export const FormatMemoryExtension = Extension.create({
   name: "formatMemory",
@@ -176,6 +175,24 @@ export function smartToggleBlockFormat(editor: Editor, target: FormatKind): bool
 
 function toggleBlockFormatAtSelection(editor: Editor, target: FormatKind): boolean {
   const currentlyActive = isFormatActive(editor, target);
+  // Heading level and list type are independent. Replaying a remembered list
+  // here would unwrap the item when removing just its heading (or vice versa).
+  const inList = editor.isActive("listItem") || editor.isActive("taskItem");
+  if (inList && target.startsWith("heading")) {
+    const level = target === "heading1" ? 1 : target === "heading2" ? 2 : 3;
+    return editor.chain().focus().toggleHeading({ level }).run();
+  }
+  if (editor.isActive("heading") &&
+      (target === "bulletList" || target === "orderedList" || target === "taskList")) {
+    const chain = editor.chain().focus();
+    // Task and regular lists use different item nodes. Lift before switching
+    // so TipTap doesn't clear incompatible nodes (including the heading).
+    if (target === "taskList" && editor.isActive("listItem")) chain.liftListItem("listItem");
+    if (target !== "taskList" && editor.isActive("taskItem")) chain.liftListItem("taskItem");
+    if (target === "bulletList") return chain.toggleBulletList().run();
+    if (target === "orderedList") return chain.toggleOrderedList().run();
+    return chain.toggleTaskList().run();
+  }
   const memKey = getBlockMemoryKey(editor);
   let fallbackFormatMemory = formatMemoryByEditor.get(editor);
   if (!fallbackFormatMemory) {

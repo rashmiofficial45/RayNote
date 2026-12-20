@@ -389,6 +389,14 @@ export const ShortcutsExtension = Extension.create({
         const { $from } = selection;
         const parent = $from.parent;
 
+        // Continue the heading on the next item. Empty items still exit below.
+        const item = $from.node(-1);
+        if (parent.type.name === "heading" && parent.content.size > 0 &&
+            (item.type.name === "taskItem" || item.type.name === "listItem")) {
+          return this.editor.chain().splitListItem(item.type.name)
+            .setHeading({ level: parent.attrs.level }).run();
+        }
+
         if (parent.textContent.length === 0) {
           // A list item can contain additional paragraphs or nested lists.
           // Never convert the whole list when the current empty paragraph is

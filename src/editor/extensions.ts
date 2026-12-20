@@ -319,6 +319,9 @@ export const TitleBarDefaultExtension = Extension.create<PasteTitleOptions>({
   },
 });
 
+// Keep paragraph first so ordinary list items still default to body text.
+const listItemContent = "(paragraph | heading) block*";
+
 const EditorStarterKit = StarterKit.extend({
   addExtensions() {
     return (this.parent?.() ?? []).map(extension => extension.name === "code"
@@ -328,7 +331,9 @@ const EditorStarterKit = StarterKit.extend({
           // TipTap's default ArrowRight inserts a space at the end of a paragraph.
           exitable: false,
         })
-      : extension);
+      : extension.name === "listItem"
+        ? extension.extend({ content: listItemContent })
+        : extension);
   },
 });
 
@@ -379,7 +384,7 @@ export function getExtensions(
     IframeExtension,
     Youtube.configure({ nocookie: true }),
     TaskList,
-    TaskItem.configure({
+    TaskItem.extend({ content: listItemContent }).configure({
       nested: true,
     }),
     TextHighlight,
