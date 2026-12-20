@@ -6,7 +6,7 @@ import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./storage";
 export type UpdateStatus =
   | { kind: "unavailable" | "idle" | "checking" | "current" }
   | { kind: "available"; version: string; notes?: string | null }
-  | { kind: "downloading"; version: string; percent?: number | null }
+  | { kind: "downloading"; version: string; percent?: number | null; downloaded?: number; total?: number | null }
   | { kind: "verifying" | "installing"; version: string }
   | { kind: "failed"; message: string };
 

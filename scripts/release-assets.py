@@ -39,6 +39,8 @@ def validate_tag(tag):
     parse_tag(tag)
     version = tag[1:]
     config = read_json(ROOT / "src-tauri/tauri.conf.json")
+    if config["identifier"] != "com.raynote.desktop":
+        raise SystemExit("Changing the application identifier would disconnect existing note libraries.")
     package = read_json(ROOT / "package.json")
     with (ROOT / "src-tauri/Cargo.toml").open("rb") as file:
         cargo = tomllib.load(file)
@@ -105,6 +107,7 @@ def prepare(repo, tag, archive, output, scratch):
     write_json(output / "latest.json", {
         "version": version,
         "notes": release_notes(tag),
+        "archive_size": archive.stat().st_size,
         "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": {platform: {
             "signature": signature,
@@ -145,6 +148,7 @@ def publish(repo, tag, output):
         "url": f"https://github.com/{repo}/releases/download/{tag}/{UPDATE_ARCHIVE}",
     }
     if (manifest.get("version") != tag[1:]
+            or manifest.get("archive_size") != (output / UPDATE_ARCHIVE).stat().st_size
             or manifest.get("platforms") != dict.fromkeys(PLATFORMS, expected_platform)
             or not isinstance(manifest.get("notes"), str) or not manifest["notes"].strip()):
         raise SystemExit("The update manifest does not match the signed release assets.")

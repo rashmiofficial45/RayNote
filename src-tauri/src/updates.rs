@@ -20,7 +20,7 @@ enum UpdateState {
     Checking,
     Current,
     Available(Update),
-    Downloading { version: String, percent: Option<u8> },
+    Downloading { version: String, total: Option<u64>, downloaded: u64 },
     Verifying(String),
     Ready(Update, Vec<u8>),
     Installing(String),
@@ -35,7 +35,7 @@ enum UpdateStatus {
     Checking,
     Current,
     Available { version: String, notes: Option<String> },
-    Downloading { version: String, percent: Option<u8> },
+    Downloading { version: String, total: Option<u64>, percent: Option<u8>, downloaded: u64 },
     Verifying { version: String },
     Installing { version: String },
     Failed { message: &'static str },
@@ -89,9 +89,11 @@ impl Updates {
                 version: update.version.clone(),
                 notes: update.body.as_deref().map(|notes| notes.chars().take(16000).collect()),
             },
-            UpdateState::Downloading { version, percent } => UpdateStatus::Downloading {
+            UpdateState::Downloading { version, total, downloaded } => UpdateStatus::Downloading {
                 version: version.clone(),
-                percent: *percent,
+                percent: download_percent(*downloaded, *total),
+                total: *total,
+                downloaded: *downloaded,
             },
             UpdateState::Verifying(version) => UpdateStatus::Verifying {
                 version: version.clone(),
@@ -144,7 +146,7 @@ pub async fn check_for_app_update(
     let result = match app
         .updater_builder()
         .timeout(Duration::from_secs(30))
-        .configure_client(|client| client.https_only(true))
+        .configure_client(|client| client.https_only(true).read_timeout(Duration::from_secs(45)))
         .build()
     {
         Ok(updater) => updater.check().await,
@@ -164,6 +166,20 @@ pub async fn check_for_app_update(
     Ok(updates.set(&app, state))
 }
 
+// The universal updater archive is shared by both Mac architectures.
+// Older manifests lack this field. It is a display hint only, never used for verification.
+fn archive_size(manifest: &serde_json::Value) -> Option<u64> {
+    manifest.get("archive_size")?.as_u64().filter(|n| *n > 0)
+}
+
+fn download_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
+    if downloaded == 0 {
+        return Some(0);
+    }
+    total.filter(|size| *size >= downloaded)
+        .map(|size| (u128::from(downloaded) * 100 / u128::from(size)) as u8)
+}
+
 #[tauri::command]
 pub async fn install_app_update(
     window: WebviewWindow,
@@ -177,7 +193,9 @@ pub async fn install_app_update(
     let candidate = {
         let mut state = updates.lock();
         if let UpdateState::Available(update) = &*state {
-            let new_state = UpdateState::Downloading { version: update.version.clone(), percent: None };
+            let new_state = UpdateState::Downloading {
+                version: update.version.clone(), total: archive_size(&update.raw_json), downloaded: 0,
+            };
             match std::mem::replace(&mut *state, new_state) {
                 UpdateState::Available(update) => Some(update),
                 _ => unreachable!(),
@@ -192,21 +210,23 @@ pub async fn install_app_update(
 
     updates.publish(&app);
     candidate.timeout = Some(Duration::from_secs(300));
+    let expected_size = archive_size(&candidate.raw_json);
     let mut downloaded = 0u64;
-    let mut last_report = Instant::now();
-    let mut last_percent = None;
+    let mut last_report: Option<Instant> = None;
     let version = &candidate.version;
     let download = candidate.download(
         |chunk, total| {
             downloaded = downloaded.saturating_add(chunk as u64);
-            let percent = total.filter(|total| *total > 0)
-                .map(|total| (downloaded.saturating_mul(100) / total).min(100) as u8);
-            if percent != last_percent
-                && (last_percent.is_none() || last_report.elapsed() >= Duration::from_millis(150))
-            {
-                last_report = Instant::now();
-                last_percent = percent;
-                updates.set(&app, UpdateState::Downloading { version: version.clone(), percent });
+            // A chunked response may never include a Content-Length. Report
+            // bytes from the first chunk and throttle subsequent IPC events.
+            let total = total.filter(|n| *n > 0).or(expected_size).filter(|n| *n >= downloaded);
+            if total == Some(downloaded) || last_report.is_none_or(|last| last.elapsed() >= Duration::from_millis(200)) {
+                last_report = Some(Instant::now());
+                updates.set(&app, UpdateState::Downloading {
+                    version: version.clone(),
+                    total,
+                    downloaded,
+                });
             }
         },
         || { updates.set(&app, UpdateState::Verifying(version.clone())); },
@@ -280,6 +300,27 @@ pub fn install_ready(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_bytes_without_inventing_a_download_percentage() {
+        assert_eq!(download_percent(512, None), None);
+        assert_eq!(download_percent(512, Some(0)), None);
+        assert_eq!(download_percent(512, Some(1024)), Some(50));
+        assert_eq!(download_percent(1025, Some(1024)), None);
+        assert_eq!(download_percent(0, None), Some(0));
+        assert_eq!(download_percent(1024, Some(1024)), Some(100));
+        assert_eq!(download_percent(1023, Some(1024)), Some(99));
+        assert_eq!(archive_size(&serde_json::json!({})), None);
+        assert_eq!(archive_size(&serde_json::json!({"archive_size": 0})), None);
+        let size = archive_size(&serde_json::json!({"archive_size": 15454025}));
+        assert_eq!(download_percent(9900000, size), Some(64));
+        let status = UpdateStatus::Downloading {
+            version: "1.0.0".into(), total: None, percent: None, downloaded: 512,
+        };
+        let payload = serde_json::to_value(status).unwrap();
+        assert_eq!(payload["downloaded"], 512);
+        assert!(payload["percent"].is_null());
+    }
 
     #[test]
     fn local_build_uses_the_signed_release_feed() {
