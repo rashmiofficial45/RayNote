@@ -4,6 +4,10 @@
   "description": "Allows Settings to synchronize preferences and control its own window.",
   "windows": ["settings"],
   "permissions": [
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://github.com/rashmiofficial45/RayNote/releases/latest" }]
+    },
     "core:event:default",
     "core:window:allow-minimize",
     "core:window:allow-is-minimized",

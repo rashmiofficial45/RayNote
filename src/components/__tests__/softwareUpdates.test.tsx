@@ -68,7 +68,7 @@ describe("Software Updates", () => {
     await renderStatus({ kind: "downloading", version: "0.2.0", percent: 42 });
     expect(host.querySelector("progress")?.value).toBe(42);
     expect(host.textContent).toContain("42%");
-    expect(host.querySelector("button")).toBeNull();
+    expect(host.querySelector(".settings-action-btn")).toBeNull();
     await renderStatus({ kind: "verifying", version: "0.2.0" });
     expect(host.querySelector('[role="status"]')?.textContent).toContain("Verifying");
     expect(host.querySelector("progress")).toBeNull();
@@ -87,11 +87,49 @@ describe("Software Updates", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
-  it("does not offer an external fallback if the updater is unavailable", async () => {
+  it("keeps the transfer label, progress bar and size in sync through verification", async () => {
+    const transfer = { kind: "downloading" as const, version: "1.0.0", total: 15454025 };
+    await renderStatus({ ...transfer, downloaded: 0, percent: 0 });
+    expect(host.textContent).toContain("0%");
+    expect(host.querySelector("progress")?.value).toBe(0);
+    await renderStatus({ ...transfer, downloaded: 9900000, percent: 64 });
+    expect(host.querySelector(".settings-transfer-value")?.textContent).toBe("64%");
+    expect(host.textContent).toContain("9.9 MB of 15.5 MB");
+    expect(host.querySelector<HTMLElement>(".settings-update-track div")?.style.width).toBe("64%");
+    await renderStatus({ kind: "verifying", version: transfer.version });
+    expect(host.querySelector(".settings-transfer-value")?.textContent).toBe("100%");
+    await renderStatus({ kind: "failed", message: "Try again" });
+    expect(host.querySelector(".settings-transfer-value")).toBeNull();
+    expect(host.querySelector("progress")).toBeNull();
+  });
+
+  it("shows a live byte count when the server omits its length", async () => {
+    await renderStatus({ kind: "downloading", version: "1.0.0", downloaded: 0 });
+    expect(host.textContent).toContain("Connecting");
+    await renderStatus({ kind: "downloading", version: "1.0.0", downloaded: 1520000 });
+    expect(host.textContent).toContain("1.5 MB received");
+    expect(host.querySelector("progress")?.hasAttribute("value")).toBe(false);
+    expect(host.querySelector(".is-waiting")).not.toBeNull();
+    expect(host.querySelector(".settings-manual-update")).not.toBeNull();
+  });
+
+  it("keeps a copyable update and release link available without the updater", async () => {
     await renderStatus({ kind: "unavailable" });
-    expect(host.textContent).toContain("unavailable");
-    expect(host.querySelector("button, a")).toBeNull();
+    expect(host.querySelector(".settings-action-btn")).toBeNull();
     expect(safeOpenUrl).not.toHaveBeenCalled();
+    const command = host.querySelector("code")!.textContent;
+    expect(command).toBe("brew update && brew install --cask --force rashmiofficial45/raynote/raynote");
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    try {
+      await act(async () => host.querySelector("button")!.click());
+      expect(write).toHaveBeenCalledWith(command);
+      expect(host.textContent).toContain("Copied");
+    } finally {
+      write.mockRestore();
+    }
+    await act(async () => host.querySelector("a")!.click());
+    expect(safeOpenUrl).toHaveBeenCalledWith("https://github.com/rashmiofficial45/RayNote/releases/latest");
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("shows a failed IPC request and allows retry", async () => {

@@ -4706,7 +4706,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 .settings-card.settings-software-update {
-  border: 1px dashed color-mix(in srgb, var(--update-ink) 32%, transparent);
+  border: 1px solid var(--update-line);
   box-shadow: 0 3px 12px #0000000a;
 }
 
@@ -4726,29 +4726,161 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   .settings-software-update .settings-action-btn { grid-column: 2; justify-self: start; }
 }
 
-.settings-update-progress {
-  @apply flex items-center gap-2 tabular-nums;
+.settings-card.settings-software-update[data-transferring] {
+  background:
+    radial-gradient(ellipse at 100% 0%, var(--color-accent-subtle), transparent 68%),
+    color-mix(in srgb, var(--update-base) 82%, transparent);
+  border-color: transparent;
 }
 
-.settings-update-progress progress {
-  @apply min-w-0 flex-1;
-  --fill: linear-gradient(180deg, var(--update-ink), color-mix(in srgb, var(--update-ink) 78%, var(--update-base)));
-  accent-color: var(--update-ink);
+.settings-software-update[data-transferring] .settings-software-update-row {
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  padding: 16px 16px 12px;
+  gap: 10px;
 }
 
-.settings-update-progress progress[value] {
-  appearance: none;
-  -webkit-appearance: none;
-  height: 8px;
-  overflow: hidden;
+.settings-software-update[data-transferring] .settings-update-icon {
+  width: 36px;
+  height: 36px;
   border: 0;
-  border-radius: 999px;
-  background: var(--update-glow);
+  border-radius: 50%;
+  background: var(--color-accent-muted);
+  color: var(--color-accent-text);
+  box-shadow: none;
 }
 
-.settings-update-progress progress[value]::-webkit-progress-bar { background: transparent; }
-.settings-update-progress progress[value]::-webkit-progress-value { background: var(--fill); border-radius: 999px; }
-.settings-update-progress progress[value]::-moz-progress-bar { background: var(--fill); border-radius: 999px; }
+.settings-transfer-value {
+  display: flex;
+  align-items: baseline;
+  color: var(--update-ink);
+  font-size: 25px;
+  font-weight: 620;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.05em;
+}
+
+.settings-transfer-value small {
+  margin-left: 2px;
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--update-muted);
+}
+
+@container (max-width: 335px) {
+  .settings-software-update[data-transferring] .settings-software-update-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .settings-software-update[data-transferring] .settings-update-icon { display: none; }
+}
+
+@container (max-width: 225px) {
+  .settings-software-update[data-transferring] .settings-software-update-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settings-update-progress { margin: 2px 16px 12px; }
+
+.settings-update-track {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--update-line);
+}
+
+.settings-update-track > div {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--color-accent-active), var(--color-accent-hover));
+  transition: width 180ms ease-out;
+}
+
+.settings-update-track .is-waiting {
+  width: 40%;
+  animation: update-transfer 1.45s ease-in-out alternate infinite;
+}
+
+@keyframes update-transfer {
+  to { transform: translateX(150%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-update-track > div { transition: none; }
+  .settings-update-track .is-waiting {
+    animation: none;
+    width: 100%;
+    background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .settings-card.settings-software-update[data-transferring] {
+    background: var(--update-base);
+    border-color: var(--update-muted);
+  }
+  .settings-update-track > div { background: var(--update-ink); }
+}
+
+.settings-manual-update {
+  margin: 0 16px 12px;
+  color: var(--update-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-manual-update summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 0;
+  list-style: none;
+  color: var(--update-muted);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.settings-manual-update summary::-webkit-details-marker { display: none; }
+.settings-manual-update summary:hover { color: var(--update-ink); }
+.settings-manual-update[open] summary > svg { transform: rotate(90deg); }
+
+.settings-manual-update p { margin-block: 6px; }
+.settings-manual-update a { text-decoration: underline; text-underline-offset: 3px; }
+.settings-brew {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 9px 0;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--update-glow);
+  color: var(--update-ink);
+}
+
+.settings-manual-update code {
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.settings-brew code { flex: 1; }
+.settings-brew button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  border-radius: 999px;
+  background: var(--update-line);
+  cursor: pointer;
+}
+
+@container (max-width: 400px) {
+  .settings-manual-update { margin-left: 14px; }
+  .settings-brew { flex-direction: column; align-items: start; }
+}
 
 .settings-update-notes summary {
   @apply cursor-pointer font-semibold;

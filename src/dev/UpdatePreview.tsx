@@ -6,10 +6,11 @@ import { UpdateBanner, UpdateIndicator } from "../components/UpdateBanner";
 import { applyAccent, applyThemeMode, getStoredAccent } from "../lib/theme";
 import "./updatePreview.css";
 
-const VERSION = "0.1.3";
-const notes = "Meet the new RayNote icon and welcome tour.\nCreate a note more reliably, even if the recent notes list fails to refresh.";
+const VERSION = "0.1.6";
+const notes = "Use headings in lists and choose H3 from the formatting toolbar.";
 const choices = [
   { id: "available", label: "Available" },
+  { id: "streaming", label: "Unknown size" },
   { id: "downloading", label: "Downloading" },
   { id: "verifying", label: "Verifying" },
   { id: "installing", label: "Installing" },
@@ -18,7 +19,8 @@ const choices = [
 type Stage = typeof choices[number]["id"];
 const states = {
   available: { kind: "available", version: VERSION, notes },
-  downloading: { kind: "downloading", version: VERSION, percent: 64 },
+  streaming: { kind: "downloading", version: VERSION, downloaded: 3200000 },
+  downloading: { kind: "downloading", version: VERSION, percent: 64, downloaded: 9900000, total: 15454025 },
   verifying: { kind: "verifying", version: VERSION },
   installing: { kind: "installing", version: VERSION },
   current: { kind: "current" },
@@ -113,7 +115,7 @@ export default function UpdatePreview() {
                 <img src="/app-icon.png" alt="" width={58} height={58} />
                 <div>
                   <h2>RayNote</h2>
-                  <p>Version {stage === "current" ? VERSION : "0.1.2"}</p>
+                  <p>Version {stage === "current" ? VERSION : "0.1.4"}</p>
                 </div>
               </div>
               <SoftwareUpdates status={states[stage]} onCheck={() => setStage("current")}
