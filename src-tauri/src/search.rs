@@ -32,6 +32,7 @@ pub struct SearchResult {
 /// - Collapses multiple spaces and trims
 /// - Strips punctuation characters
 pub fn normalize_query(s: &str) -> String {
+    let s = icu_normalizer::ComposingNormalizer::new_nfc().normalize(s);
     let mut out = String::with_capacity(s.len());
     let mut last_was_space = false;
 
@@ -67,7 +68,7 @@ pub fn normalize_query(s: &str) -> String {
             other => other.to_ascii_lowercase(),
         };
 
-        if normalized_char.is_alphanumeric() {
+        if normalized_char.is_alphanumeric() || matches!(normalized_char, '\u{093c}' | '\u{09bc}' | '\u{0b3c}') {
             out.push(normalized_char);
             last_was_space = false;
         } else if (normalized_char.is_whitespace() || normalized_char == '-' || normalized_char == '_')
@@ -448,9 +449,13 @@ pub fn score_document(
 }
 
 pub fn calculate_recency_bonus(updated_at_str: &str) -> f64 {
-    if let Ok(updated) = chrono::DateTime::parse_from_rfc3339(updated_at_str) {
-        let now = chrono::Utc::now();
-        let age_hours = (now - updated.with_timezone(&chrono::Utc)).num_hours();
+    recency_at(updated_at_str, time::OffsetDateTime::now_utc())
+}
+
+fn recency_at(updated_at_str: &str, now: time::OffsetDateTime) -> f64 {
+    use time::format_description::well_known::Rfc3339;
+    if let Ok(updated) = time::OffsetDateTime::parse(updated_at_str, &Rfc3339) {
+        let age_hours = (now - updated).whole_hours();
         if age_hours <= 24 {
             10.0
         } else if age_hours <= 168 {
@@ -847,4 +852,17 @@ fn rolling_distance_matches_full_matrix_including_transpositions() {
             assert_eq!(damerau_levenshtein(a, b), reference(a, b));
         }
     }
+}
+
+#[test]
+fn recency_handles_legacy_offsets_and_whole_hour_boundaries() {
+    use time::{OffsetDateTime, SignedDuration};
+    let base = OffsetDateTime::UNIX_EPOCH;
+    for (hours, expected) in [(24, 10.0), (25, 5.0), (168, 5.0), (169, 2.0), (720, 2.0), (721, 0.5)] {
+        let now = base + SignedDuration::hours(hours) + SignedDuration::minutes(59);
+        for stamp in ["1970-01-01T00:00:00Z", "1970-01-01T05:30:00.000000+05:30"] {
+            assert_eq!(recency_at(stamp, now), expected);
+        }
+    }
+    assert_eq!(recency_at("invalid", base), 0.0);
 }

@@ -28,10 +28,17 @@ export interface SearchStorage {
   searchTerm: string;
   currentIndex: number;
   results: SearchMatch[];
+  // Track only the active range through edits until the next full scan.
+  activeMatch: SearchMatch | null;
   // A bookmark holds offsets, without retaining the document behind a Selection.
   selectionBeforeFind: SelectionBookmark | null;
   // ProseMirror nodes are immutable. Discard the reference on the first edit.
   matchedDoc: ProseMirrorNode | null;
+}
+
+function activeIndex(results: SearchMatch[], active: SearchMatch | null) {
+  if (!active) return -1;
+  return results.findIndex(hit => hit.from === active.from && hit.to === active.to);
 }
 
 export const searchPluginKey = new PluginKey("searchPlugin");
@@ -50,13 +57,14 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       searchTerm: "",
       currentIndex: 0,
       results: [],
+      activeMatch: null,
       selectionBeforeFind: null,
       matchedDoc: null,
     };
   },
 
   addCommands() {
-    const update = (tr: CommandProps["tr"], results: SearchMatch[], index: number, replaceAll = false) => {
+    const update = (tr: CommandProps["tr"], results: SearchMatch[], index: number, replacement = false) => {
       // A command chain may have already changed the query, document or index.
       // Only patch a set that is known to describe the same results.
       const previousIndex = results === this.storage.results && !tr.getMeta(searchPluginKey) && !tr.docChanged
@@ -65,11 +73,12 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       this.storage.matchedDoc = this.storage.searchTerm.trim() ? tr.doc : null;
       this.storage.currentIndex = results.length ? index % results.length : 0;
       const match = results[this.storage.currentIndex];
+      this.storage.activeMatch = match ?? null;
       if (match) {
         tr.setSelection(TextSelection.create(tr.doc, match.from, match.to));
         tr.scrollIntoView();
       }
-      tr.setMeta(searchPluginKey, { update: true, replaceAll, previousIndex });
+      tr.setMeta(searchPluginKey, { update: true, replacement, previousIndex });
     };
     const navigate = (step: number) => ({ tr, dispatch }: CommandProps) => {
       const results = this.storage.matchedDoc === tr.doc
@@ -86,7 +95,11 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
         if (dispatch) {
           if (options?.rememberSelection) this.storage.selectionBeforeFind = tr.selection.getBookmark();
           this.storage.searchTerm = term;
-          update(tr, findMatches(tr.doc, term), 0);
+          const results = findMatches(tr.doc, term);
+          const selected = options?.rememberSelection && !tr.selection.empty
+            ? results.findIndex(hit => hit.from >= tr.selection.from && hit.to <= tr.selection.to)
+            : -1;
+          update(tr, results, Math.max(0, selected));
         }
         return true;
       },
@@ -108,15 +121,18 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       replaceCurrentResult: (replacement: string) => ({ tr, dispatch }: CommandProps) => {
         // The view's rescan is debounced while typing; destructive commands must use fresh offsets.
         const results = findMatches(tr.doc, this.storage.searchTerm);
-        if (!results.length) return false;
+        const index = activeIndex(results, this.storage.activeMatch);
+        // The highlighted occurrence may have been removed during the debounce.
+        // Never silently substitute a neighbouring occurrence at the old index.
+        if (index < 0) return false;
         if (dispatch) {
-          const index = Math.min(this.storage.currentIndex, results.length - 1);
+          closeHistory(tr);
           const match = results[index];
           tr.insertText(replacement, match.from, match.to);
           const remaining = findMatches(tr.doc, this.storage.searchTerm);
           // The replacement can itself match. Advance beyond it before wrapping.
           const next = remaining.findIndex(hit => hit.from >= match.from + replacement.length);
-          update(tr, remaining, Math.max(0, next));
+          update(tr, remaining, Math.max(0, next), true);
         }
         return true;
       },
@@ -147,8 +163,8 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       new Plugin({
         key: searchPluginKey,
         appendTransaction(transactions, _oldState, newState) {
-          // Keep subsequent typing out of the Replace All undo event.
-          if (transactions.some(tr => tr.getMeta(searchPluginKey)?.replaceAll)) {
+          // Keep subsequent typing out of the replacement undo event.
+          if (transactions.some(tr => tr.getMeta(searchPluginKey)?.replacement)) {
             return closeHistory(newState.tr);
           }
           return null;
@@ -177,6 +193,13 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
             // Map the old decorations until the debounced rescan.
             if (tr.docChanged && !meta?.update) {
               extension.storage.matchedDoc = null;
+              const active = extension.storage.activeMatch;
+              if (active) {
+                extension.storage.activeMatch = {
+                  from: tr.mapping.map(active.from, 1),
+                  to: tr.mapping.map(active.to, -1),
+                };
+              }
               return oldSet.map(tr.mapping, tr.doc);
             }
 
@@ -225,11 +248,14 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
                   if (!view.isDestroyed) {
                     const currentTerm = extension.storage.searchTerm;
                     if (currentTerm && currentTerm.trim()) {
-                      extension.storage.results = findMatches(view.state.doc, currentTerm);
+                      const results = findMatches(view.state.doc, currentTerm);
+                      const mapped = activeIndex(results, extension.storage.activeMatch);
+                      const index = mapped >= 0 ? mapped :
+                        extension.storage.currentIndex < results.length ? extension.storage.currentIndex : 0;
+                      extension.storage.results = results;
                       extension.storage.matchedDoc = view.state.doc;
-                      if (extension.storage.currentIndex >= extension.storage.results.length) {
-                        extension.storage.currentIndex = 0;
-                      }
+                      extension.storage.currentIndex = index;
+                      extension.storage.activeMatch = results[index] ?? null;
                       view.dispatch(view.state.tr.setMeta(searchPluginKey, { update: true }));
                     }
                   }

@@ -3,7 +3,6 @@ use crate::search::SearchResult;
 use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
-use chrono::Utc;
 
 static FLUSH_CONDVAR: std::sync::Condvar = std::sync::Condvar::new();
 static FLUSH_DONE: std::sync::Mutex<(u32, Option<bool>)> = std::sync::Mutex::new((0, None));
@@ -206,7 +205,7 @@ pub async fn get_note(
 pub async fn create_note(db: State<'_, Arc<Database>>) -> Result<Note, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamp::now();
         let note = Note {
             id: Uuid::new_v4().to_string(),
             title: String::new(),
@@ -238,7 +237,7 @@ pub async fn create_note_with_content(
 }
 
 fn insert_document(db: &Database, title: String, content: String) -> Result<NoteSummary, String> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamp::now();
     let note = Note {
         id: Uuid::new_v4().to_string(),
         title,
@@ -1121,7 +1120,7 @@ pub struct ExportNoteItem {
     pub content: String,
 }
 
-mod export_images;
+pub(crate) mod export_images;
 
 fn write_db_export_note(
     export_dir: &std::path::Path,
@@ -1142,9 +1141,24 @@ fn write_export_note(export_dir: &std::path::Path, title: &str, content: &str, i
     } else {
         title.trim().to_string()
     };
+    write_download_file(export_dir, &raw_title, "md", content.as_bytes())
+}
+
+// The directory and extension are chosen by the native command. Only the
+// filename stem may come from note content or an image label.
+fn write_download_file(
+    export_dir: &std::path::Path,
+    title: &str,
+    extension: &str,
+    content: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
     // Leave room for a collision suffix and extension within common 255-byte limits.
     let mut safe_name = String::new();
-    for c in raw_title.chars() {
+    let title = title.trim();
+    if title.is_empty() || title.starts_with('.') {
+        safe_name.push('_');
+    }
+    for c in title.chars() {
         let c = match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
             c if c.is_control() => '-',
@@ -1158,14 +1172,14 @@ fn write_export_note(export_dir: &std::path::Path, title: &str, content: &str, i
     use std::io::Write;
     for suffix in 0.. {
         let filename = if suffix == 0 {
-            format!("{}.md", safe_name)
+            format!("{safe_name}.{extension}")
         } else {
-            format!("{} ({}).md", safe_name, suffix)
+            format!("{safe_name} ({suffix}).{extension}")
         };
         let file_path = export_dir.join(filename);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&file_path) {
             Ok(mut file) => {
-                if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
+                if let Err(error) = file.write_all(content).and_then(|_| file.sync_all()) {
                     drop(file);
                     let _ = std::fs::remove_file(&file_path);
                     return Err(error);
@@ -1177,7 +1191,26 @@ fn write_export_note(export_dir: &std::path::Path, title: &str, content: &str, i
         }
     }
     unreachable!()
+}
 
+#[tauri::command]
+pub async fn download_markdown(
+    window: tauri::WebviewWindow,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err("Only the note editor can download Markdown.".into());
+    }
+    let dir = window.path().download_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let title = filename.strip_suffix(".md").unwrap_or(&filename);
+        let file = write_export_note(&dir, title, &content, 0).map_err(|e| e.to_string())?;
+        Ok(file.file_name().unwrap().to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1279,7 +1312,10 @@ fn note_content_to_markdown_clean(
 ) -> std::io::Result<String> {
     let trimmed = content.trim();
     if trimmed.starts_with('{') {
-        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(mut value) = serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .filter(|doc| doc["type"] == "doc" && doc["content"].is_array())
+        {
             images.extract(&mut value)?;
             let mut out = String::new();
 
@@ -1298,7 +1334,7 @@ fn note_content_to_markdown_clean(
             }
 
             if !skip_title {
-                out.push_str(&format!("# {}\n\n", title.trim()));
+                out.push_str(&format!("# {}\n\n", escape_markdown_text(title.trim())));
             }
 
             json_doc_to_markdown_recursive(&value, &mut out, "");
@@ -1374,13 +1410,37 @@ fn escape_html_attribute(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+// Match the editor exporter: keep block code on a single physical table row.
+fn table_code_block(node: &serde_json::Value) -> String {
+    use std::fmt::Write;
+    let lang: String = node["attrs"]["language"].as_str().unwrap_or_default().chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "_+#.-".contains(*c)).collect();
+    let mut result = if lang.is_empty() { "<pre><code>".to_owned() }
+        else { format!(r#"<pre><code class="language-{lang}">"#) };
+    let mut code = String::new();
+    collect_text_only(node, &mut code);
+    for ch in code.chars() {
+        if "&<>|:.@\\`*_~[]\r\n".contains(ch) {
+            let _ = write!(result, "&#{};", ch as u32);
+        } else {
+            result.push(ch);
+        }
+    }
+    result.push_str("</code></pre>");
+    result
+}
+
 fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, indent: &str) {
     if let Some(node_type) = node.get("type").and_then(|t| t.as_str()) {
         match node_type {
             "doc" => {
                 if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
                     for child in content {
-                        json_doc_to_markdown_recursive(child, out, indent);
+                        if child["type"] == "paragraph" && child["content"].as_array().is_none_or(Vec::is_empty) {
+                            out.push_str("<p></p>\n\n");
+                        } else {
+                            json_doc_to_markdown_recursive(child, out, indent);
+                        }
                     }
                 }
             }
@@ -1405,7 +1465,9 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                 let mut h_text = String::new();
                 if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
                     for child in content {
-                        if matches!(child["type"].as_str(), Some("text" | "image")) {
+                        if child["type"] == "hardBreak" {
+                            h_text.push_str("<br>");
+                        } else if matches!(child["type"].as_str(), Some("text" | "image")) {
                             h_text.push_str(&serialize_inline_json(child));
                         } else {
                             json_doc_to_markdown_recursive(child, &mut h_text, indent);
@@ -1420,7 +1482,11 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                         let mut item_lines = Vec::new();
                         if let Some(item_children) = item.get("content").and_then(|c| c.as_array()) {
                             for (idx, child) in item_children.iter().enumerate() {
-                                if child.get("type").and_then(|t| t.as_str()) == Some("paragraph") {
+                                if idx == 0 && child["type"] == "heading" {
+                                    let mut heading = String::new();
+                                    json_doc_to_markdown_recursive(child, &mut heading, "");
+                                    item_lines.push(format!("{}- {}", indent, heading.trim_end()));
+                                } else if child["type"] == "paragraph" {
                                     let mut line_text = String::new();
                                     if let Some(inline) = child.get("content").and_then(|c| c.as_array()) {
                                         for in_node in inline {
@@ -1457,7 +1523,11 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                         let mut item_lines = Vec::new();
                         if let Some(item_children) = item.get("content").and_then(|c| c.as_array()) {
                             for (idx, child) in item_children.iter().enumerate() {
-                                if child.get("type").and_then(|t| t.as_str()) == Some("paragraph") {
+                                if idx == 0 && child["type"] == "heading" {
+                                    let mut heading = String::new();
+                                    json_doc_to_markdown_recursive(child, &mut heading, "");
+                                    item_lines.push(format!("{}{}{}", indent, prefix, heading.trim_end()));
+                                } else if child["type"] == "paragraph" {
                                     let mut line_text = String::new();
                                     if let Some(inline) = child.get("content").and_then(|c| c.as_array()) {
                                         for in_node in inline {
@@ -1492,7 +1562,11 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                         let mut item_lines = Vec::new();
                         if let Some(item_children) = item.get("content").and_then(|c| c.as_array()) {
                             for (idx, child) in item_children.iter().enumerate() {
-                                if child.get("type").and_then(|t| t.as_str()) == Some("paragraph") {
+                                if idx == 0 && child["type"] == "heading" {
+                                    let mut heading = String::new();
+                                    json_doc_to_markdown_recursive(child, &mut heading, "");
+                                    item_lines.push(format!("{}- {} {}", indent, box_str, heading.trim_end()));
+                                } else if child["type"] == "paragraph" {
                                     let mut line_text = String::new();
                                     if let Some(inline) = child.get("content").and_then(|c| c.as_array()) {
                                         for in_node in inline {
@@ -1575,12 +1649,23 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
             }
             "table" => {
                 if let Some(rows) = node.get("content").and_then(|c| c.as_array()) {
+                    if rows.first().and_then(|row| row["content"].as_array())
+                        .is_some_and(|cells| cells.iter().all(|cell| cell["type"] == "tableCell")) {
+                        out.push_str(&format!("{indent}<!-- raynote:headerless -->\n\n"));
+                    }
                     for (r_idx, row) in rows.iter().enumerate() {
                         let mut cells = Vec::new();
                         if let Some(cell_nodes) = row.get("content").and_then(|c| c.as_array()) {
                             for cell in cell_nodes {
                                 let mut cell_text = String::new();
-                                json_doc_to_markdown_recursive(cell, &mut cell_text, "");
+                                for block in cell["content"].as_array().into_iter().flatten() {
+                                    if block["type"] == "codeBlock" {
+                                        cell_text.push_str(&table_code_block(block));
+                                        cell_text.push_str("\n\n");
+                                    } else {
+                                        json_doc_to_markdown_recursive(block, &mut cell_text, "");
+                                    }
+                                }
                                 cells.push(cell_text.trim().replace('|', "\\|").replace('\n', "<br>"));
                             }
                         }
@@ -1654,14 +1739,13 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
 
         let mut builder = TrayIconBuilder::with_id("main-tray")
             .tooltip("RayNote")
-            .icon_as_template(true)
             .menu(&menu)
             .show_menu_on_left_click(true);
 
         if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
-            builder = builder.icon(icon);
+            builder = builder.icon_templated(icon);
         } else if let Some(icon) = app.default_window_icon().cloned() {
-            builder = builder.icon(icon);
+            builder = builder.icon_templated(icon);
         }
 
         let _ = builder

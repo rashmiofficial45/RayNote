@@ -514,7 +514,7 @@ fn test_cache_sort_order_invariants() {
 
     // Step 5: Create a new unpinned note u5
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::timestamp::now();
     let u5 = Note {
         id: "u5".to_string(),
         title: "Unpinned Five".to_string(),
@@ -615,8 +615,8 @@ fn test_database_search_lifecycle() {
         title: "Performance Audit".to_string(),
         content: r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"We tested cache eviction and SQLite WAL mode."}]}]}"#.to_string(),
         preview: "".to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        updated_at: chrono::Utc::now().to_rfc3339(),
+        created_at: crate::timestamp::now(),
+        updated_at: crate::timestamp::now(),
         is_pinned: false,
     };
 
@@ -706,8 +706,8 @@ fn test_concurrent_updates_integrity() {
         title: "Concurrent Note".to_string(),
         content: r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Initial"}]}]}"#.to_string(),
         preview: "".to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        updated_at: chrono::Utc::now().to_rfc3339(),
+        created_at: crate::timestamp::now(),
+        updated_at: crate::timestamp::now(),
         is_pinned: false,
     };
     db.create_note(&initial_note).expect("create_note failed");
@@ -756,8 +756,8 @@ fn test_real_db_search_benchmark() {
             title: format!("Performance Engineering Note {}", i),
             content: format!(r#"{{"type":"doc","content":[{{"type":"paragraph","content":[{{"type":"text","text":"Testing cache eviction, SQLite WAL mode, and telemetry indexing with unique token_{}."}}]}}]}}"#, i),
             preview: "".to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
-            updated_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::timestamp::now(),
+            updated_at: crate::timestamp::now(),
             is_pinned: i % 5 == 0,
         };
         db.create_note(&note).expect("create_note failed in benchmark setup");
@@ -1927,7 +1927,7 @@ fn test_big_note_write_benchmarks() {
 
             // 2. Measure SQL write & FTS trigger re-index
             let (sql_dur, fts_dur, total_dur) = {
-                let now = chrono::Utc::now().to_rfc3339();
+                let now = crate::timestamp::now();
                 let t_total = std::time::Instant::now();
                 let conn = db.writer.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -2096,6 +2096,26 @@ fn bulk_trash_preserves_search_and_limits_permanent_delete_to_confirmed_ids() {
     assert_eq!(remaining[0].id, "c");
     assert_eq!(db.purge_trashed_notes(&confirmed).unwrap(), 0);
 
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn devanagari_body_matches_preserve_vowels_before_limiting() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let db = Database::new(dir.clone()).unwrap();
+    for i in 0..80 {
+        let text = if i == 0 { "दान" } else { "दिन" };
+        db.create_note_with_preview(&Note {
+            id: i.to_string(), title: format!("Journal {i}"), content: text.into(),
+            preview: String::new(), created_at: "v1".into(), updated_at: format!("v{i}"),
+            is_pinned: false,
+        }).unwrap();
+    }
+    let results = db.search_documents("दान", 30).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].id, "0");
+    assert_eq!(db.search_documents("दिन", 30).unwrap().len(), 30);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import type { Editor } from "@tiptap/core";
 import { createPortal } from "react-dom";
 import { Check, RotateCcw, ChevronDown, Crop as CropIcon, Download } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { Toast, type ToastData } from "../components/Toast";
 
 export interface ImageCropModalProps {
   editor?: Editor;
@@ -35,6 +37,12 @@ export function ImageCropModal({
   const [cropRect, setCropRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const [aspectRatio, setAspectRatio] = useState<AspectRatioOption>("free");
   const [isAspectMenuOpen, setIsAspectMenuOpen] = useState(false);
+  const [toast, setToast] = useState<ToastData | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -229,13 +237,31 @@ export function ImageCropModal({
     window.addEventListener("mouseup", onMouseUp);
   };
 
-  function download(href: string, filename: string) {
+  function browserDownload(href: string, filename: string) {
     const link = document.createElement("a");
     link.href = href;
     link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
+  }
+
+  // WKWebView cancels unhandled anchor downloads. Let the native writer choose
+  // the destination and extension, and confirm success only after the write.
+  async function nativeDownload(dataUrl: string, cropped: boolean) {
+    const token = generation.current;
+    const title = alt?.trim().replace(/\.(png|jpe?g|gif|webp|svg|avif|heic|heif|bmp|tiff?|ico)$/i, "")
+      || (cropped ? "raynote-cropped" : "raynote-image");
+    encoding.current = true;
+    setToast(null);
+    try {
+      await invoke("download_image", { title, src: dataUrl });
+      if (generation.current === token) setToast({ id: Date.now(), message: "Image saved to Downloads" });
+    } catch {
+      if (generation.current === token) setToast({ id: Date.now(), message: "Could not save image to Downloads." });
+    } finally {
+      if (generation.current === token) encoding.current = false;
+    }
   }
 
   function encodeCrop(save: boolean) {
@@ -247,7 +273,8 @@ export function ImageCropModal({
     canvas.width = Math.max(1, Math.round(cropRect.width * scaleX));
     canvas.height = Math.max(1, Math.round(cropRect.height * scaleY));
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const failed = () => setToast({ id: Date.now(), message: "Could not encode this image." });
+    if (!ctx) return failed();
     const token = generation.current;
     const doc = editor?.state.doc;
     const valid = () => generation.current === token &&
@@ -257,40 +284,54 @@ export function ImageCropModal({
     try {
       ctx.drawImage(image, Math.round(cropRect.x * scaleX), Math.round(cropRect.y * scaleY),
         canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
-      // Preserve all source pixels. Only the editor needs a data URL.
+      // Preserve all source pixels. Native downloads use the same lossless
+      // PNG as Save, while the browser can download the blob directly.
       canvas.toBlob(blob => {
         canvas.width = canvas.height = 0;
-        if (!blob || !valid()) return finish();
-        if (!save) {
+        if (!valid()) return finish();
+        if (!blob) { failed(); return finish(); }
+        if (!save && !("__TAURI_INTERNALS__" in window)) {
           const url = URL.createObjectURL(blob);
-          try { download(url, alt || `raynote-cropped-${Date.now()}.png`); }
+          try { browserDownload(url, alt || `raynote-cropped-${Date.now()}.png`); }
           finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); finish(); }
           return;
         }
         const reader = new FileReader();
-        reader.onloadend = finish;
+        reader.onerror = () => { if (valid()) failed(); finish(); };
+        reader.onabort = finish;
         reader.onload = () => {
-          if (!valid() || typeof reader.result !== "string") return;
-          onSave(reader.result);
-          onClose();
+          if (!valid()) return finish();
+          if (typeof reader.result !== "string") { failed(); return finish(); }
+          if (!save) {
+            void nativeDownload(reader.result, true);
+            return;
+          }
+          try { onSave(reader.result); onClose(); } finally { finish(); }
         };
         reader.readAsDataURL(blob);
       }, "image/png");
     } catch (error) {
       canvas.width = canvas.height = 0;
       finish();
+      failed();
       console.error("Could not encode the selected crop", error);
     }
   }
 
   const handleSaveCrop = () => encodeCrop(true);
   const handleDownload = () => {
-    if (!src) return;
+    if (!src || encoding.current) return;
     if (displaySize && cropRect && (cropRect.x || cropRect.y ||
         cropRect.width !== displaySize.width || cropRect.height !== displaySize.height)) {
       encodeCrop(false);
+    } else if ("__TAURI_INTERNALS__" in window) {
+      if (!/^data:image\//i.test(src.trimStart())) {
+        setToast({ id: Date.now(), message: "Only embedded images can be downloaded." });
+        return;
+      }
+      void nativeDownload(src, false);
     } else {
-      download(src, alt || `raynote-image-${Date.now()}.png`);
+      browserDownload(src, alt || `raynote-image-${Date.now()}.png`);
     }
   };
 
@@ -468,6 +509,7 @@ export function ImageCropModal({
         )}
       </div>
     </div>
+    <Toast toast={toast} />
     </div>,
     document.body
   );

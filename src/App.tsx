@@ -117,6 +117,22 @@ import {
   AlertTriangle,
 } from "lucide-react";
 
+/** A recovery marker may outlive an interrupted write. Only reuse an empty
+ * placeholder or a row that still holds the same document. */
+function isRecoveryPlaceholder(content: string): boolean {
+  if (!content) return true;
+  try {
+    const doc = JSON.parse(content);
+    return doc?.type === "doc" && Array.isArray(doc.content) && doc.content.every(
+      (block: { type?: string; content?: { type?: string; text?: string }[] }) =>
+        (block.type === "heading" || block.type === "paragraph") &&
+        (block.content ?? []).every(child => child.type === "text" && child.text === "")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function App() {
   /**
    * Note summaries list state.
@@ -624,7 +640,8 @@ function App() {
         if (inRecents) {
           setActiveNoteSummary(inRecents);
         } else {
-          const iso = new Date(cached.updatedAt).toISOString();
+          // Legacy drafts may lack a revision. This date is display metadata only.
+          const iso = new Date(Number.isFinite(cached.updatedAt) ? cached.updatedAt : Date.now()).toISOString();
           setActiveNoteSummary((prev) => (prev && prev.id === id ? prev : {
             id,
             title: "Untitled",
@@ -842,11 +859,17 @@ function App() {
           }
         }
 
-        let note: any = null;
+        let note: Note | null = null;
         if (existingRecoveredId) {
           // Canonical absence is null. Read failures must retain the recovery marker.
           note = await getNote(existingRecoveredId);
+          if (note && note.content !== content && !isRecoveryPlaceholder(note.content)) {
+            // The row can contain a later edit or a native-journal recovery.
+            // Preserve both versions instead of replaying a stale snapshot over it.
+            note = null;
+          }
         }
+        let recoveryRevision = note?.updated_at;
 
         let title = "Recovered Note";
         try {
@@ -894,7 +917,10 @@ function App() {
         // closes the last race and keeps its document/undo state intact.
         for (;;) {
           const finalTitle = recoveryTitle(finalContent);
-          finalUpdatedAt = await updateNote(note.id, finalTitle, finalContent);
+          finalUpdatedAt = recoveryRevision
+            ? await updateNote(note.id, finalTitle, finalContent, recoveryRevision)
+            : await updateNote(note.id, finalTitle, finalContent);
+          if (recoveryRevision) recoveryRevision = finalUpdatedAt;
           noteCache.set(note.id, finalContent, finalUpdatedAt, finalTitle, 0, false);
           const latest = readLatest(finalContent);
           if (latest !== finalContent) { finalContent = latest; continue; }
@@ -1440,6 +1466,14 @@ function App() {
           noteCache.updateContent(id, content, title);
         }
 
+        // A legacy snapshot can lack the revision it was edited against.
+        // A newer summary cannot authorize overwriting the corresponding row.
+        if (cachedNote && !cachedNote.baseUpdatedAt) {
+          const persisted = await getNote(id);
+          if (!persisted) throw new Error("NOTE_NOT_FOUND");
+          if (persisted.content !== content) throw new Error("NOTE_REVISION_CONFLICT");
+          return persisted.updated_at;
+        }
         const revision = cachedNote?.baseUpdatedAt || currentSummary?.updated_at;
         const newUpdatedAt = journal
           ? await updateNote(id, title, content, revision, true)
@@ -1809,27 +1843,28 @@ function App() {
     }
   }, [activeNoteId, showToast]);
 
-  /**
-   * Exports the active note to a local `.md` file using browser download primitives.
-   */
   const handleExportNote = useCallback(async () => {
     if (!activeNoteId) return;
+    let readyToWrite = false;
     try {
-    await flushEditorNow();
-    await flushSaveQueue();
-    let content = noteCache.get(activeNoteId)?.content;
-    if (!content) {
-      const full = await getNote(activeNoteId);
-      content = full?.content || "";
-    }
-    const title = getNoteTitle(noteCache.peek(activeNoteId)?.title || activeNote?.title || "", activeNote?.preview || content);
-    const filename = `${title.replace(/[/\\?%*:|"<>]/g, "-") || "Note"}.md`;
-    const md = noteContentToMarkdown(content, noteCache.peek(activeNoteId)?.title || activeNote?.title);
-    downloadFile(filename, md, "text/markdown");
-    showToast(`Exported "${filename}"`, <FileDown size={14} />);
+      await flushEditorNow();
+      await flushSaveQueue();
+      const cached = noteCache.get(activeNoteId);
+      const note = cached?.content ? cached : await getNote(activeNoteId);
+      if (!note) throw new Error("Note unavailable for export");
+      const fallback = note.title || activeNote?.title;
+      const title = getNoteTitle(fallback || "", note.preview || note.content);
+      const filename = `${title.replace(/[/\\?%*:|"<>]/g, "-") || "Note"}.md`;
+      const md = noteContentToMarkdown(note.content, fallback);
+      readyToWrite = true;
+      const written = await downloadFile(filename, md);
+      showToast(`Exported "${written}"`, <FileDown size={14} />);
     } catch (error) {
-      console.error("Unable to read the latest note content", error);
-      showToast("Changes could not be saved. Please retry before copying or exporting.", <AlertTriangle size={14} />);
+      console.error("Unable to export Markdown", error);
+      showToast(readyToWrite
+        ? "Could not write to Downloads. Check permissions and free space, then retry."
+        : "Could not read the latest note. Please save and retry.",
+        <AlertTriangle size={14} />);
     }
   }, [activeNoteId, activeNote, showToast]);
 

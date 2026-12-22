@@ -2,6 +2,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { ALL_COMMAND_ITEMS } from "../SlashCommand";
+import { noteContentToMarkdown } from "../../lib/utils";
+import { markdownToTipTapHtml } from "../markdownUtils";
 import { getExtensions } from "../extensions";
 import { POPULAR_LANGUAGES } from "../CodeBlockComponent";
 import { getAllBlocks, blockSelectionPluginKey } from "../../extensions/BlockSelection";
@@ -25,6 +27,23 @@ describe("Exhaustive Formatting & Shortcuts Verification Suite", () => {
       key, metaKey: true, bubbles: true, cancelable: true, ...modifiers,
     }));
   }
+
+  it.each([12, 19])("keeps typing inside the cleared table cell at %i", pos => {
+    const editor = createTestEditor("<h1>Plan</h1><table><tr><td>cell</td><td>More</td></tr></table>");
+    editor.commands.setTextSelection(pos);
+    pressCommand(editor, "Backspace", { ctrlKey: true, metaKey: false });
+    editor.view.dispatch(editor.state.tr.insertText("C"));
+    expect(editor.getText().split(/\s+/)).toEqual(pos === 12 ? ["Plan", "C", "More"] : ["Plan", "cell", "C"]);
+    editor.destroy();
+  });
+
+  it("round trips literal list numbers, heading suffixes and dividers", () => {
+    const editor = createTestEditor("<h1>Plan</h1><p>1. Appendix</p><p>2) Next</p><h2>Project #</h2><p>---</p>");
+    const before = editor.getJSON();
+    editor.commands.setContent(markdownToTipTapHtml(noteContentToMarkdown(JSON.stringify(before))));
+    expect(editor.getJSON()).toEqual(before);
+    editor.destroy();
+  });
 
   it.each(['bulletList', 'orderedList', 'taskList'])('preserves other content in a single %s item when Enter is pressed in an empty paragraph', type => {
     const itemType = type === 'taskList' ? 'taskItem' : 'listItem';

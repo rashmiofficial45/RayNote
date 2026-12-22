@@ -12,6 +12,7 @@ import { imageTransfer, rememberImages, releaseImageSource } from "./imageTransf
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  LOCAL_DRAFT_CONTENT_LIMIT,
   STORAGE_KEYS,
   clearActiveNoteSnapshot,
   safeLocalStorageGetItem,
@@ -197,7 +198,7 @@ export function updateNote(
   title: string,
   content: string,
   expectedUpdatedAt?: string,
-  journal = content.length > 256 * 1024
+  journal = content.length > LOCAL_DRAFT_CONTENT_LIMIT
 ): Promise<string> {
   const task = saveQueue
     .catch(() => {})

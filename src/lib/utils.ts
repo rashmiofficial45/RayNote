@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { invoke } from "@tauri-apps/api/core";
 
 /** Reuse the editor's JSON during saves so image data is never parsed a second time. */
 export function previewFromDocument(doc: JSONContent): string {
@@ -133,7 +134,10 @@ export function markdownCodeBlock(code: string, language = ""): string {
 export function escapeMarkdownText(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/[\\`*_~\[\]:]/g, "\\$&")
-    .replace(/(^|\n)([ \t]*)(#{1,6}|[+>-]|\d+[.)])(?=\s)/g, "$1$2\\$3");
+    .replace(/^([ \t]*\d+)([.)])(?=\s|$)/gm, "$1\\$2")
+    .replace(/^([ \t]*)([+-])(?=\s|$)/gm, "$1\\$2")
+    .replace(/^([ \t]*)([-=])(?=[-=]*[ \t]*$)/gm, "$1\\$2")
+    .replace(/(^|\s)(#+)(?=\s|$)/g, "$1\\$2");
 }
 
 export function markdownInlineCode(value: string): string {
@@ -151,7 +155,16 @@ function wrapMarkdownMark(text: string, delimiter: string): string {
   return match ? `${match[1]}${delimiter}${match[2]}${delimiter}${match[3]}` : text;
 }
 
+function markdownImage(attrs: JSONContent["attrs"]): string {
+  const alt = escapeMarkdownText(String(attrs?.alt ?? "").replace(/[\r\n]/g, " "));
+  const title = String(attrs?.title ?? "").replace(/[\r\n]/g, " ").replace(/["\\]/g, "\\$&");
+  const src = String(attrs?.src ?? "").trim().replace(/[\s()<>"|\\]/g,
+    ch => ch === "(" ? "%28" : ch === ")" ? "%29" : encodeURIComponent(ch));
+  return `![${alt}](${src}${title ? ` "${title}"` : ""})`;
+}
+
 export function serializeMarkdownInline(node: any, options?: { inTable?: boolean }): string {
+  if (node?.type === "image") return markdownImage(node.attrs);
   if (node?.type === "hardBreak") return options?.inTable ? "<br>" : "  \n";
   if (!node?.text) return "";
   const marks = node.marks || [];
@@ -173,11 +186,20 @@ export function serializeMarkdownInline(node: any, options?: { inTable?: boolean
   return text;
 }
 
+// A pipe table needs one physical line per row. Raw fences or pipes here
+// would split the row and can discard the cell immediately to the right.
+function tableCodeBlock(node: JSONContent): string {
+  const language = String(node.attrs?.language ?? "").replace(/[^a-z0-9_+#.-]/gi, "");
+  const code = (node.content ?? []).map(n => n.text ?? "").join("")
+    .replace(/[&<>|:.@\\`*_~\[\]\r\n]/g, ch => `&#${ch.charCodeAt(0)};`);
+  return `<pre><code${language ? ` class="language-${language}"` : ""}>${code}</code></pre>`;
+}
+
 export function noteContentToMarkdown(content: string, fallbackTitle = ""): string {
   if (!content) return `# ${fallbackTitle}\n\n`;
   try {
     const doc = typeof content === "string" ? JSON.parse(content) : content;
-    if (!doc || !doc.content || !Array.isArray(doc.content)) return content;
+    if (doc?.type !== "doc" || !Array.isArray(doc.content)) return content;
 
     const lines: string[] = [];
 
@@ -187,10 +209,11 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
         case "heading": {
           const level = Math.min(Math.max(node.attrs?.level || 1, 1), 6);
           const prefix = "#".repeat(level) + " ";
-          const text = (node.content || []).map(serializeInline).join("");
+          const text = (node.content || []).map((n: JSONContent) => n.type === "hardBreak" ? "<br>" : serializeInline(n)).join("");
           return `${prefix}${text}\n\n`;
         }
         case "paragraph": {
+          if (!node.content?.length) return "<p></p>\n\n";
           const text = (node.content || []).map(serializeInline).join("");
           return `${text}\n\n`;
         }
@@ -219,7 +242,7 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
           return items.join("\n") + "\n\n";
         }
         case "orderedList": {
-          const start = node.attrs?.start || 1;
+          const start = node.attrs?.start ?? 1;
           const items = (node.content || []).map((item: any, idx: number) => {
             const prefix = `${start + idx}. `;
             const indentPrefix = " ".repeat(prefix.length);
@@ -298,6 +321,10 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
           const rows = node.content || [];
           if (rows.length === 0) return "";
           const tableLines: string[] = [];
+          // Pipe tables require headers. Preserve the original row type for reimport.
+          if (rows[0].content?.every((cell: JSONContent) => cell.type === "tableCell")) {
+            tableLines.push("<!-- raynote:headerless -->", "");
+          }
           rows.forEach((row: any, rIdx: number) => {
             const cells = (row.content || []).map((cell: any) => {
               const cellText = (cell.content || [])
@@ -305,10 +332,11 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
                   if (p.type === "paragraph") {
                     return (p.content || []).map((n: any) => serializeMarkdownInline(n, { inTable: true })).join("");
                   }
+                  if (p.type === "codeBlock") return tableCodeBlock(p);
                   return serializeNode(p).trim();
                 })
-                .join(" ");
-              return cellText.replace(/\|/g, "\\|");
+                .join("<br><br>");
+              return cellText.replace(/\r?\n/g, "<br>").replace(/\|/g, "\\|");
             });
             tableLines.push(`| ${cells.join(" | ")} |`);
             if (rIdx === 0) {
@@ -318,10 +346,7 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
           return tableLines.join("\n") + "\n\n";
         }
         case "image": {
-          const alt = node.attrs?.alt || "";
-          const src = node.attrs?.src || "";
-          const title = node.attrs?.title ? ` "${node.attrs.title}"` : "";
-          return `![${alt}](${src}${title})\n\n`;
+          return markdownImage(node.attrs) + "\n\n";
         }
         case "youtube": {
           const src = node.attrs?.src || "";
@@ -369,7 +394,7 @@ export function noteContentToPlainText(content: string, fallbackTitle = "Untitle
   if (!content) return fallbackTitle;
   try {
     const doc = typeof content === "string" ? JSON.parse(content) : content;
-    if (!doc || !doc.content) return content;
+    if (doc?.type !== "doc" || !Array.isArray(doc.content)) return content;
     const texts: string[] = [];
     function extract(node: any) {
       if (node.isText || node.type === "text") {
@@ -398,7 +423,12 @@ export function noteContentToPlainText(content: string, fallbackTitle = "Untitle
   }
 }
 
-export function downloadFile(filename: string, content: string, mimeType = "text/markdown") {
+export async function downloadFile(filename: string, content: string): Promise<string> {
+  // WKWebView can cancel an anchor download without reporting an error to JS.
+  if ("__TAURI_INTERNALS__" in window) {
+    return invoke<string>("download_markdown", { filename, content });
+  }
+  const mimeType = "text/markdown";
   const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -407,5 +437,6 @@ export function downloadFile(filename: string, content: string, mimeType = "text
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
 }

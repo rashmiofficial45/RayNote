@@ -46,7 +46,7 @@ impl Database {
                 "INSERT INTO trashed_notes (id,title,content,preview,search_text,created_at,updated_at,is_pinned,trashed_at)
                  SELECT id,title,content,preview,search_text,created_at,updated_at,is_pinned,?3
                  FROM notes WHERE id=?1 AND updated_at=?2"
-            )?.execute(params![id,revision,chrono::Utc::now().to_rfc3339()]);
+            )?.execute(params![id,revision,crate::timestamp::now()]);
             if matches!(copied, Ok(1))
                 && matches!(
                     row.prepare_cached("DELETE FROM notes WHERE id=?1")?

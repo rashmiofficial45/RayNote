@@ -47,11 +47,11 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
     let effectiveQuery = query;
     const selection = editor?.state.selection;
     if (editor && selection && !selection.empty) {
-      const text = editor.state.doc.textBetween(selection.from, selection.to).trim();
-      if (text && text.length < 60 && !text.includes("\n")) {
-        setQuery(text);
-        effectiveQuery = text;
-      }
+      const text = editor.state.doc.textBetween(selection.from, selection.to, "\n", "\n");
+      // A multi-line selection cannot be represented by the single-line search.
+      // Clear any previous query too, so Replace cannot target a stale match.
+      effectiveQuery = /[\r\n]/.test(text) || text.trim().length >= 60 ? "" : text.trim();
+      setQuery(effectiveQuery);
     }
     selectQueryOnOpen.current = effectiveQuery;
     // Find owns the active text range. Do not leave blocks selected behind

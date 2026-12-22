@@ -76,6 +76,7 @@ pub struct Note {
 pub struct Database {
     db_path: PathBuf,
     draft_lock: Mutex<()>,
+    pub(crate) damaged_drafts: usize,
     pub writer: Mutex<Connection>,
     pub reader: Mutex<Connection>,
     meta_cache: RwLock<Option<Arc<Vec<NoteSummary>>>>,
@@ -209,6 +210,10 @@ pub fn truncate_preview(s: &str, max_chars: usize) -> String {
 pub fn sanitize_fts5_query(query: &str) -> String {
     // A decomposed diacritic must stay with its base letter before token splitting.
     let clean = icu_normalizer::ComposingNormalizer::new_nfc().normalize(query);
+    fts_tokens(&clean)
+}
+
+fn fts_tokens(clean: &str) -> String {
     let mut tokens = Vec::new();
     for word in clean.split(|c: char| !c.is_alphanumeric() && c != '_') {
         let cleaned = word.trim();
@@ -221,6 +226,43 @@ pub fn sanitize_fts5_query(query: &str) -> String {
         }
     }
     tokens.join(" ")
+}
+
+// unicode61 splits Indic words at vowel marks. Existing libraries can also
+// contain both spellings of letters excluded from Unicode recomposition.
+// Query both spellings without changing stored notes or rebuilding the index.
+fn indic_spellings(query: &str) -> Vec<String> {
+    let canonical = icu_normalizer::ComposingNormalizer::new_nfc().normalize(query);
+    let mut forms = vec![canonical.to_string()];
+    let decomposed = icu_normalizer::DecomposingNormalizer::new_nfd().normalize(query);
+    if decomposed != canonical {
+        forms.push(decomposed.into_owned());
+    }
+    let mut compact = canonical.into_owned();
+    for (pair, letter) in [
+        ("क़", "क़"), ("ख़", "ख़"), ("ग़", "ग़"), ("ज़", "ज़"), ("ड़", "ड़"),
+        ("ढ़", "ढ़"), ("फ़", "फ़"), ("य़", "य़"), ("ড়", "ড়"), ("ঢ়", "ঢ়"),
+        ("য়", "য়"), ("ଡ଼", "ଡ଼"), ("ଢ଼", "ଢ଼"),
+    ] {
+        if compact.contains(pair) {
+            compact = compact.replace(pair, letter);
+        }
+    }
+    for form in [compact, query.to_owned()] {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+fn body_match(tokens: &str) -> String {
+    if tokens.contains(' ') {
+        let any_token = tokens.replace(' ', " OR ");
+        format!("({tokens}) AND search_text:({any_token})")
+    } else {
+        format!("search_text:{tokens}")
+    }
 }
 
 fn repair_search_text(tx: &rusqlite::Transaction<'_>, table: &'static str, all: bool) -> Result<()> {
@@ -247,6 +289,15 @@ fn replace_fts_rows(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          SELECT rowid, id, title, search_text FROM notes",
         [],
     )?;
+    Ok(())
+}
+
+// A statement can complete without writing its row (e.g. a trigger using
+// RAISE(IGNORE)). Never acknowledge a save or retire its source in that case.
+fn require_changes(actual: usize, expected: usize) -> Result<()> {
+    if actual != expected {
+        return Err(rusqlite::Error::StatementChangedRows(actual));
+    }
     Ok(())
 }
 
@@ -425,7 +476,8 @@ impl Database {
         let _ = reader.pragma_update(None, "cache_size", -256);
 
         recovery::mark_opened(&app_dir)?;
-        let db = Database {
+        let mut db = Database {
+            damaged_drafts: 0,
             db_path,
             draft_lock: Mutex::new(()),
             writer: Mutex::new(writer),
@@ -821,22 +873,45 @@ impl Database {
                 // unicode61 can turn unrelated titles into "content" matches
                 // by dropping significant vowel marks. A multiword query may
                 // still span the title and the body.
-                let body_query = if clean_fts.contains(' ') {
-                    let any_token = clean_fts.replace(' ', " OR ");
-                    format!("({clean_fts}) AND search_text:({any_token})")
-                } else {
-                    format!("search_text:{clean_fts}")
-                };
+                let indic = trimmed_query.chars().any(|c| matches!(c, '\u{0900}'..='\u{09ff}' | '\u{0b00}'..='\u{0b7f}'));
+                let mut body_query = body_match(&clean_fts);
+                if indic {
+                    for form in indic_spellings(trimmed_query).into_iter().skip(1) {
+                        let tokens = fts_tokens(&form);
+                        if !tokens.is_empty() && tokens != clean_fts {
+                            body_query = format!("({body_query}) OR ({})", body_match(&tokens));
+                        }
+                    }
+                }
                 self.ensure_search_index()?;
                 let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-                let mut stmt = conn.prepare(
+                let mut sql = String::from(
                     "SELECT f.id, snippet(notes_fts, 2, '', '', '…', 15), rank
-                     FROM notes_fts f
-                     WHERE notes_fts MATCH ?1
-                     ORDER BY rank
-                     LIMIT ?2",
-                )?;
-                let mut rows = stmt.query(params![body_query, (limit * 2) as i64])?;
+                     FROM notes_fts f WHERE notes_fts MATCH ?1",
+                );
+                let mut args = vec![rusqlite::types::Value::Text(body_query)];
+                if indic {
+                    static WORDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                        regex::Regex::new(r"[\p{Devanagari}\p{Bengali}\p{Oriya}]+").unwrap()
+                    });
+                    // Check the un-tokenized source before applying the UI result limit.
+                    for word in WORDS.find_iter(trimmed_query) {
+                        let mut checks = Vec::new();
+                        for spelling in indic_spellings(word.as_str()) {
+                            args.push(spelling.into());
+                            let n = args.len();
+                            checks.push(format!("instr(f.search_text, ?{n})"));
+                            if clean_fts.contains(' ') {
+                                checks.push(format!("instr(f.title, ?{n})"));
+                            }
+                        }
+                        sql.push_str(&format!(" AND ({})", checks.join(" OR ")));
+                    }
+                }
+                sql.push_str(" ORDER BY rank LIMIT ?");
+                args.push(((limit * 2) as i64).into());
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
                 while let Some(row) = rows.next()? {
                     let fts_id = row_text(row, 0)?;
                     let Some(idx) = all_notes.iter().position(|n| n.id == fts_id) else {
@@ -996,7 +1071,7 @@ impl Database {
 
         let conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         {
-            conn.execute(
+            let inserted = conn.execute(
                 "INSERT INTO notes (id, title, content, preview, search_text, created_at, updated_at, is_pinned)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -1010,6 +1085,7 @@ impl Database {
                     note.is_pinned as i32,
                 ],
             )?;
+            require_changes(inserted, 1)?;
         }
 
         // Bump cache generation and patch cache in-place inside the SAME write lock critical section
@@ -1065,15 +1141,12 @@ impl Database {
         if expected_updated_at.is_some_and(|expected| expected != current) {
             return Ok(None);
         }
-        let timestamp = chrono::Utc::now();
-        let mut now = timestamp.to_rfc3339();
-        if now == current {
-            now = (timestamp + chrono::Duration::nanoseconds(1)).to_rfc3339();
-        }
-        tx.execute(
+        let now = crate::timestamp::next_revision(&current);
+        let updated = tx.execute(
             "UPDATE notes SET title = CASE WHEN length(trim(?1)) > 0 THEN ?1 ELSE title END, content = ?2, preview = ?3, search_text = ?4, updated_at = ?5 WHERE id = ?6",
             params![title_trimmed, content, preview, search_text, now, id],
         )?;
+        require_changes(updated, 1)?;
         tx.commit()?;
 
         // Bump cache generation and patch cache in-place inside the SAME write lock critical section
@@ -1112,13 +1185,25 @@ impl Database {
     pub fn delete_note(&self, id: &str) -> Result<()> {
         let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
-        tx.execute(
+        let copied = tx.execute(
             "INSERT INTO trashed_notes (id, title, content, preview, search_text, created_at, updated_at, is_pinned, trashed_at)
              SELECT id, title, content, preview, search_text, created_at, updated_at, is_pinned, ?2
              FROM notes WHERE id = ?1",
-            params![id, chrono::Utc::now().to_rfc3339()],
+            params![id, crate::timestamp::now()],
         )?;
-        tx.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
+        // Repeating a completed delete is a no-op. An existing source must
+        // have a Trash copy before it can be removed.
+        if copied == 0 {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1)", [id], |row| row.get(0),
+            )?;
+            if exists {
+                return Err(rusqlite::Error::StatementChangedRows(copied));
+            }
+        } else {
+            let deleted = tx.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
+            require_changes(deleted, copied)?;
+        }
         tx.commit()?;
 
         // Bump cache generation and patch cache in-place inside the SAME write lock critical section
@@ -1156,7 +1241,8 @@ impl Database {
         if inserted == 0 {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
-        tx.execute("DELETE FROM trashed_notes WHERE id = ?1", params![id])?;
+        let deleted = tx.execute("DELETE FROM trashed_notes WHERE id = ?1", params![id])?;
+        require_changes(deleted, inserted)?;
         tx.commit()?;
         self.invalidate_cache();
         Ok(())
@@ -1173,14 +1259,17 @@ impl Database {
 
     pub fn restore_all_trashed_notes(&self) -> Result<usize> {
         let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let expected: i64 = tx.query_row("SELECT COUNT(*) FROM trashed_notes", [], |r| r.get(0))?;
         let restored = tx.execute(
             "INSERT INTO notes (id, title, content, preview, search_text, created_at, updated_at, is_pinned)
              SELECT id, title, content, preview, search_text, created_at, updated_at, is_pinned
              FROM trashed_notes",
             [],
         )?;
-        tx.execute("DELETE FROM trashed_notes", [])?;
+        require_changes(restored, expected as usize)?;
+        let deleted = tx.execute("DELETE FROM trashed_notes", [])?;
+        require_changes(deleted, restored)?;
         tx.commit()?;
         if restored > 0 {
             self.invalidate_cache();

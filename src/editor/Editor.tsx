@@ -42,7 +42,7 @@ import { getNote, registerEditorFlush, registerEditorDiscard, registerEditorReco
 import { titleStore } from "../lib/titleStore";
 import { saveStatusStore } from "../lib/saveStatusStore";
 import { SwitchConflictInfo } from "../components/SwitchConflictModal";
-import { clearActiveNoteSnapshot } from "../lib/storage";
+import { clearActiveNoteSnapshot, LOCAL_DRAFT_CONTENT_LIMIT } from "../lib/storage";
 import { preloadLanguagesForContent } from "./extensions";
 import { EditorContextMenu } from "./EditorContextMenu";
 import { resolveContextMenuState, ContextMenuState } from "./contextMenuUtils";
@@ -77,6 +77,18 @@ function getDocCharCount(doc: ProseMirrorNode | undefined): number {
   // Count text nodes without concatenating the full document into a string.
   doc?.descendants(node => { count += node.text?.length ?? 0; });
   return count;
+}
+
+// ProseMirror counts an image as one node regardless of its data URL size.
+// Avoid serializing megabytes for a checkpoint Web Storage cannot accept.
+function mayFitLocalDraft(doc: ProseMirrorNode): boolean {
+  let size = doc.content.size;
+  if (size > LOCAL_DRAFT_CONTENT_LIMIT) return false;
+  doc.descendants(node => {
+    if (node.type.name === "image") size += node.attrs.src?.length ?? 0;
+    return size <= LOCAL_DRAFT_CONTENT_LIMIT;
+  });
+  return size <= LOCAL_DRAFT_CONTENT_LIMIT;
 }
 
 export const EditorCharCount = memo(function EditorCharCount({ editor }: { editor: any }) {
@@ -199,6 +211,7 @@ export function Editor({
   const isHalfOpenAttemptRef = useRef<boolean>(false);
   const halfOpenRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSavePromiseRef = useRef<Promise<void> | null>(null);
+  const checkpointedDocRef = useRef<ProseMirrorNode | null>(null);
   const lastSaveErrorRef = useRef<any>(null);
   const lastSavedDocRef = useRef<any>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -355,6 +368,26 @@ export function Editor({
 
     if (isSavingRef.current) {
       saveAgainRef.current = true;
+      // A hide, quit or debounce can arrive while SQLite is still writing the
+      // previous edit. Checkpoint the new document now, coalescing duplicate
+      // lifecycle events for the same immutable ProseMirror document.
+      const live = editorRef.current;
+      const id = currentNoteIdRef.current;
+      const doc = live?.state?.doc;
+      if (id && isDirtyRef.current && doc && !live.isDestroyed && doc !== checkpointedDocRef.current) {
+        try {
+          if (mayFitLocalDraft(doc)) {
+            const content = JSON.stringify(live.getJSON());
+            if (noteCache.persistActiveToLocalStorage(id, content, installedRevisionRef.current, true)) {
+              noteCache.updateContent(id, content, currentTitleRef.current, installedRevisionRef.current);
+            }
+          }
+          checkpointedDocRef.current = doc;
+        } catch (error) {
+          // Keep the queued write and the previous recovery snapshot intact.
+          console.error("Could not checkpoint pending editor changes", error);
+        }
+      }
       return activeSavePromiseRef.current ?? Promise.resolve();
     }
 
@@ -414,8 +447,10 @@ export function Editor({
     // Update in-memory LRU cache immediately
     noteCache.updateContent(currentId, strContent, title, installedRevisionRef.current);
     const protectedLocally = noteCache.persistActiveToLocalStorage(currentId, strContent, noteCache.peek(currentId)?.baseUpdatedAt, true);
+    checkpointedDocRef.current = docToSave;
 
     const runCycle = async (): Promise<void> => {
+      let retryable = true;
       try {
         const saveRes = protectedLocally
           ? await onUpdateRef.current(currentId, strContent, extractedTitle, preview)
@@ -456,8 +491,8 @@ export function Editor({
         // A single transient failure must recover even if typing stops. The
         // explicit switch and exit flushes still see and report dirty state.
         if (halfOpenRetryTimerRef.current) clearTimeout(halfOpenRetryTimerRef.current);
-        if (!/NOTE_REVISION_CONFLICT|NOTE_NOT_FOUND|Query returned no rows/.test(message)
-            && currentNoteIdRef.current === currentId && !currentEditor.isDestroyed) {
+        retryable = !/NOTE_REVISION_CONFLICT|NOTE_NOT_FOUND|Query returned no rows|QueryReturnedNoRows/.test(message);
+        if (retryable && currentNoteIdRef.current === currentId && !currentEditor.isDestroyed) {
           const delay = attempts < 5 ? 750 * 2 ** (attempts - 1)
             : Math.min(60_000, 10_000 * 2 ** Math.min(attempts - 5, 3));
           halfOpenRetryTimerRef.current = setTimeout(() => {
@@ -472,12 +507,17 @@ export function Editor({
           isDirtyRef.current = true;
         }
       } finally {
+        checkpointedDocRef.current = null;
         isSavingRef.current = false;
         if (currentNoteIdRef.current === currentId && editorRef.current) {
           const docNow = editorRef.current.state?.doc;
           const hasNewEdits = Boolean(docNow && docToSave && !docNow.eq(docToSave));
-          if ((saveAgainRef.current || hasNewEdits) && consecutiveSaveFailuresRef.current < 5) {
+          // A fresh edit made during the fifth failed write deserves the same
+          // single attempt as typing immediately afterwards. This also stages
+          // oversized notes in the native journal without overlapping writes.
+          if (retryable && (hasNewEdits || (saveAgainRef.current && consecutiveSaveFailuresRef.current < 5))) {
             saveAgainRef.current = false;
+            if (consecutiveSaveFailuresRef.current >= 5) isHalfOpenAttemptRef.current = true;
             try {
               await saveNow();
             } catch (err) {
@@ -946,6 +986,11 @@ export function Editor({
           let docData: any;
           try {
             docData = JSON.parse(rawContent);
+            // Legacy plain text can itself be valid JSON. In particular, 0,
+            // false and null must not become an empty title on the next edit.
+            if (docData?.type !== "doc" || !Array.isArray(docData.content)) {
+              docData = textDocument(rawContent, "");
+            }
           } catch {
             docData = parseMarkdownDocument(rawContent, editor.schema);
           }

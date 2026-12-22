@@ -174,6 +174,43 @@ export function markdownToTipTapContent(
     const container = doc.createElement("div");
     container.innerHTML = html;
 
+    for (const table of container.querySelectorAll("table")) {
+      let marker = table.previousSibling;
+      while (marker?.nodeType === 3 && !marker.textContent?.trim()) marker = marker.previousSibling;
+      if (marker?.nodeType !== 8 || marker.textContent?.trim() !== "raynote:headerless") continue;
+      for (const header of table.querySelectorAll(":scope > thead > tr > th")) {
+        const cell = doc.createElement("td");
+        cell.append(...Array.from(header.childNodes));
+        header.replaceWith(cell);
+      }
+      marker.remove();
+    }
+
+    // Both exporters use two breaks between paragraphs in a pipe-table cell.
+    // Recreate blocks before the schema parser folds inline runs together.
+    for (const cell of container.querySelectorAll("td, th")) {
+      if (!cell.querySelector("br + br")) continue;
+      const blocks = doc.createDocumentFragment();
+      let paragraph = doc.createElement("p");
+      const flush = () => {
+        if (paragraph.hasChildNodes()) blocks.append(paragraph);
+        paragraph = doc.createElement("p");
+      };
+      while (cell.firstChild) {
+        const child = cell.firstChild;
+        if (child.nodeName === "BR" && child.nextSibling?.nodeName === "BR") {
+          child.nextSibling.remove();
+          child.remove();
+          flush();
+        } else if (/^(PRE|P|UL|OL|BLOCKQUOTE|TABLE|H[1-6])$/.test(child.nodeName)) {
+          flush();
+          blocks.append(child);
+        } else paragraph.append(child);
+      }
+      flush();
+      cell.append(blocks);
+    }
+
     const checkboxes = container.querySelectorAll(
       'li > input[type="checkbox"], li > p:first-child > input[type="checkbox"]'
     );

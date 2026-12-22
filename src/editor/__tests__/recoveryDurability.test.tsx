@@ -33,6 +33,19 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); noteCache.clear(); localStorage.clear(); });
 
 describe('Recovery durability and document ownership', () => {
+  it.each(['0', 'false', 'null', '"quoted text"', '{"answer":42}', '[1,2]'])(
+    'keeps JSON-like legacy plain text %s visible and editable', async raw => {
+      const update = vi.fn().mockResolvedValue('v2');
+      vi.mocked(invoke).mockResolvedValue({ id: 'a', content: raw, updated_at: version });
+      await act(async () => root.render(<Editor noteId="a" onUpdate={update} onEditorReady={e => { editor = e; }} />));
+      expect(editor.getText()).toBe(raw);
+      expect(update).not.toHaveBeenCalled();
+      act(() => editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' edited'));
+      await act(async () => { await flushEditorNow(); });
+      expect(JSON.parse(update.mock.calls[0][1]).content[0].content[0].text).toBe(raw + ' edited');
+    }
+  );
+
   it('commits a restored dirty snapshot without requiring another edit (B01)', async () => {
     const update = vi.fn().mockResolvedValue('2026-11-03T00:00:00Z');
     noteCache.set('a', doc('Recovered draft'), version, 'Recovered draft', 0, true);
@@ -144,6 +157,25 @@ describe('Retry and recovery journal', () => {
     await act(async () => root.render(<Editor noteId="a" onUpdate={update} onEditorReady={e => { editor = e; }} />));
     act(() => editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' edited'));
   }
+  it('checkpoints new typing on blur before an earlier slow write returns', async () => {
+    let finish!: (updatedAt: string) => void;
+    const update = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue('v3');
+    await open(update);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    act(() => {
+      editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' before hiding');
+      window.dispatchEvent(new Event('blur'));
+    });
+    const interrupted = readActiveNoteSnapshot();
+    expect(update).toHaveBeenCalledTimes(1);
+    await act(async () => { finish('v2'); await flushEditorNow(); });
+    expect(interrupted).toMatchObject({
+      id: 'a', content: expect.stringContaining('edited before hiding'), unsaved: true, baseUpdatedAt: version,
+    });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(readActiveNoteSnapshot()).toMatchObject({ unsaved: false, baseUpdatedAt: 'v3' });
+  });
   it('retries a single failed save while idle and retires the dirty draft only after success', async () => {
     const update = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue('v2');
     await open(update);
@@ -153,6 +185,35 @@ describe('Retry and recovery journal', () => {
     expect(update).toHaveBeenCalledTimes(2);
     expect(readActiveNoteSnapshot()).toMatchObject({ unsaved: false, baseUpdatedAt: 'v2' });
     expect(readActiveNoteSnapshot()?.content).toContain('edited');
+  });
+  it('stages a new image edit immediately after a fifth failing write without a concurrent save', async () => {
+    const update = vi.fn();
+    for (let n = 0; n < 4; n++) update.mockRejectedValueOnce(new Error('busy'));
+    let fail!: (error: Error) => void;
+    update.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValue('saved');
+    await open(update);
+    for (let n = 0; n < 4; n++) {
+      await act(async () => { await expect(flushEditorNow()).rejects.toThrow('busy'); });
+    }
+    let pending!: Promise<void>;
+    const src = 'data:image/png;base64,' + 'A'.repeat(300_000);
+    const serialize = vi.spyOn(editor, 'getJSON');
+    act(() => {
+      pending = flushEditorNow();
+      editor.commands.insertContentAt(editor.state.doc.content.size, { type: 'image', attrs: { src } });
+      serialize.mockClear();
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(update).toHaveBeenCalledTimes(5);
+    const serializationsDuringBlur = serialize.mock.calls.length;
+    await act(async () => { fail(new Error('busy')); await pending; });
+    expect(serializationsDuringBlur).toBe(0);
+    expect(update).toHaveBeenCalledTimes(6);
+    expect(update.mock.calls[5][4]).toBe(true);
+    expect(update.mock.calls[5][1].includes(src)).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(update).toHaveBeenCalledTimes(6);
   });
   it('retries the live document and preserves undo after a failed save', async () => {
     const update = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue('v2');

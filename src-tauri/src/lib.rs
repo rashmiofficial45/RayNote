@@ -4,6 +4,7 @@ pub mod commands;
 mod window_geometry;
 mod web_browsers;
 mod link_picker;
+mod timestamp;
 #[cfg(target_os = "macos")]
 mod panel_hover;
 mod clipboard_menu;
@@ -677,6 +678,15 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let Some(main) = tauri_nspanel::objc2_foundation::MainThreadMarker::new() {
                 use tauri_nspanel::objc2_foundation::NSString;
+                if db.damaged_drafts > 0 {
+                    let alert = objc2_app_kit::NSAlert::new(main);
+                    alert.setMessageText(&NSString::from_str("Some unsaved edits couldn’t be restored"));
+                    alert.setInformativeText(&NSString::from_str(&format!(
+                        "Your saved notes are available. RayNote kept the unreadable drafts as .damaged files in this folder. Keep them for recovery.\n\n{}",
+                        app_dir.join("Recovery Drafts").display()
+                    )));
+                    alert.runModal();
+                }
                 let recovery = database::recovery::offer_legacy_recovery(&db, &app_dir, |count| {
                     let alert = objc2_app_kit::NSAlert::new(main);
                     alert.setMessageText(&NSString::from_str("Recover your older notes?"));
@@ -855,7 +865,9 @@ pub fn run() {
             set_always_on_top,
             set_menu_bar_visible,
             export_notes_to_folder,
+            download_markdown,
             export_all_notes_from_db,
+            commands::export_images::download_image,
             flush_done,
             checkpoint_passive,
             write_to_clipboard,

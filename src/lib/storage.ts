@@ -137,6 +137,7 @@ export interface ActiveNoteSnapshot {
 }
 
 export const FAST_BOOT_CONTENT_LIMIT = 65_536;
+export const LOCAL_DRAFT_CONTENT_LIMIT = 256 * 1024;
 const ACTIVE_SNAPSHOT_KEY = "notefast_active_note_snapshot";
 
 /** One atomic record owns recovery; legacy keys remain mirrors for compatibility. */

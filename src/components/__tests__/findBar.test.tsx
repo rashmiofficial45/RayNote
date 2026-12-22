@@ -40,6 +40,17 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
     return container.querySelector<HTMLInputElement>(".find-bar-input")!;
   }
 
+  it.each(["<p>Data</p><p>Base</p>", "<p>Data<br>Base</p>"])(
+    "does not search across line boundaries in %s", prefix => {
+      editor.commands.setContent(prefix + "<p>Database</p>");
+      const doc = editor.state.doc;
+      editor.commands.setTextSelection({ from: 1, to: doc.content.size - doc.lastChild!.nodeSize - 1 });
+      expect(openFind().value).toBe("");
+      expect(editor.commands.replaceCurrentResult("Table")).toBe(false);
+      expect(editor.state.doc.eq(doc)).toBe(true);
+    }
+  );
+
   function escape(input: HTMLInputElement) {
     act(() => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));

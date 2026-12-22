@@ -272,7 +272,8 @@ pub(crate) fn offer_legacy_recovery(
         while let Some(row) = rows.next()? {
             let content = super::row_text(row, 2)?;
             let text = super::extract_searchable_text(content);
-            insert.execute(rusqlite::params![
+            // Require one inserted row before this recovery can be marked complete.
+            insert.insert(rusqlite::params![
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 content,
@@ -508,6 +509,23 @@ mod tests {
         let db = Database::new(dir.clone()).unwrap();
         assert!(db.get_all_notes().unwrap().is_empty());
         (root, dir, db)
+    }
+
+    #[test]
+    fn ignored_legacy_insert_does_not_mark_recovery_complete() {
+        let (root, dir, db) = already_migrated();
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER skip_copy BEFORE INSERT ON notes
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        let result = offer_legacy_recovery(&db, &dir, |_| true);
+        assert!(result.is_err() && !dir.join(REVIEWED).exists());
+        drop(db);
+        let db = Database::new(dir.clone()).unwrap();
+        offer_legacy_recovery(&db, &dir, |_| true).unwrap();
+        assert_eq!(db.get_note("keep").unwrap().unwrap().content, "latest edit");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

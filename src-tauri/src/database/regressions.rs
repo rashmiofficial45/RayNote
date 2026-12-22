@@ -272,6 +272,65 @@ fn missing_update_trigger_repairs_stale_fts_even_with_identical_row_counts() {
 }
 
 #[test]
+fn ignored_trash_insert_does_not_delete_the_original() {
+    library(|db| {
+        add(db, "a", "Photo", "saved");
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER skip_copy BEFORE INSERT ON trashed_notes
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        let moved = db.delete_note("a");
+        assert_eq!(db.get_note("a").unwrap().map(|n| n.content), Some("saved".into()));
+        assert!(moved.is_err());
+        assert!(db.list_trashed_notes().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn ignored_source_deletes_roll_back_both_trash_and_restore() {
+    library(|db| {
+        add(db, "a", "Photo", "saved");
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER skip_delete BEFORE DELETE ON notes
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        assert!(db.delete_note("a").is_err());
+        assert!(db.list_trashed_notes().unwrap().is_empty());
+        db.writer.lock().unwrap().execute_batch(
+            "DROP TRIGGER skip_delete;
+             CREATE TEMP TRIGGER skip_restore BEFORE DELETE ON trashed_notes
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        db.delete_note("a").unwrap();
+        assert!(db.restore_trashed_note("a").is_err());
+        assert!(db.restore_all_trashed_notes().is_err());
+        assert!(db.get_note("a").unwrap().is_none());
+        assert_eq!(db.list_trashed_notes().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn ignored_restore_insert_rolls_back_the_entire_batch() {
+    library(|db| {
+        for id in ["a", "b"] {
+            add(db, id, "Photo", id);
+            db.delete_note(id).unwrap();
+        }
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER skip_one BEFORE INSERT ON notes WHEN new.id='b'
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        let restored = db.restore_all_trashed_notes();
+        assert_eq!(db.list_trashed_notes().unwrap().len(), 2);
+        assert!(restored.is_err());
+        assert_eq!(db.get_note_count().unwrap(), 0);
+        db.writer.lock().unwrap().execute_batch("DROP TRIGGER skip_one").unwrap();
+        assert_eq!(db.restore_all_trashed_notes().unwrap(), 2);
+        assert_eq!(db.get_note("b").unwrap().unwrap().content, "b");
+    });
+}
+
+#[test]
 fn bulk_trash_freezes_targets_rolls_back_partial_rows_and_refreshes_fts() {
     library(|db| {
         for i in 0..205 { add(db, &format!("id{i}"), "Project", "meeting agenda"); }
@@ -293,5 +352,26 @@ fn bulk_trash_freezes_targets_rolls_back_partial_rows_and_refreshes_fts() {
         assert_eq!(db.get_note_count().unwrap(),206);
         assert_eq!(db.move_library_to_trash().unwrap().failed,1);
         assert_eq!(db.get_note_count().unwrap(),1);
+    });
+}
+
+#[test]
+fn indic_body_matches_respect_vowels_and_canonical_spellings() {
+    library(|db| {
+        for (id, body) in [
+            ("a", "क़लम"), ("b", "क़लम"), ("c", "ନାମ"), ("d", "ନିମ"),
+            ("e", "বেলা"), ("f", "বাংলা"), ("g", "कलम"),
+        ] {
+            add(db, id, "Journal", body);
+        }
+        for (query, expected) in [
+            ("क़लम", "ab"), ("क़लम", "ab"), ("ନାମ", "c"), ("ନିମ", "d"),
+            ("বেলা", "e"), ("বাংলা", "f"), ("Journal क़लम", "ab"),
+        ] {
+            let mut ids: Vec<_> = db.search_documents(query, 30).unwrap().into_iter()
+                .filter(|hit| hit.match_type == "content").map(|hit| hit.id).collect();
+            ids.sort();
+            assert_eq!(ids.join(""), expected, "{query}");
+        }
     });
 }

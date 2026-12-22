@@ -68,3 +68,47 @@ it("rebuilds decorations when switching queries inside a single transaction", ()
   editor.commands.clearSearch();
   expect(editor.view.dom.querySelector(".search-match")).toBeNull();
 });
+
+it("targets the occurrence selected when opening Find", () => {
+  search("<p>cat cat cat</p>");
+  editor.commands.setTextSelection({ from: 5, to: 8 });
+  editor.commands.setSearchTerm("cat", { rememberSelection: true });
+  editor.commands.replaceCurrentResult("dog");
+  expect(editor.getText()).toBe("cat dog cat");
+});
+
+it.each([0, 160])("replaces the highlighted hit after a new earlier match (%i ms)", delay => {
+  vi.useFakeTimers();
+  search("<p>cat cat</p>");
+  editor.commands.nextSearchResult();
+  editor.commands.insertContentAt(1, "cat ");
+  vi.advanceTimersByTime(delay);
+  editor.commands.replaceCurrentResult("dog");
+  expect(editor.getText()).toBe("cat cat dog");
+});
+
+it("does not replace another occurrence when the highlighted text was just deleted", () => {
+  vi.useFakeTimers();
+  search("<p>cat cat</p>");
+  editor.commands.deleteSelection();
+  expect(editor.commands.replaceCurrentResult("dog")).toBe(false);
+  expect(editor.getText()).toBe(" cat");
+  vi.advanceTimersByTime(160);
+  checkActive(0, 1);
+});
+
+it("undoes a single replacement separately from rapid typing around it", () => {
+  search("<p>ca</p>");
+  editor.commands.insertContentAt(3, "t");
+  editor.commands.setSearchTerm("cat");
+  editor.commands.replaceCurrentResult("dog");
+  editor.commands.clearSearch();
+  editor.commands.insertContent("!");
+  expect(editor.getText()).toBe("dog!");
+  editor.commands.undo();
+  expect(editor.getText()).toBe("dog");
+  editor.commands.undo();
+  expect(editor.getText()).toBe("cat");
+  editor.commands.undo();
+  expect(editor.getText()).toBe("ca");
+});

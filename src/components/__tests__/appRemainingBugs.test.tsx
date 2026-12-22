@@ -57,9 +57,32 @@ describe('Remaining App data-integrity and command regressions', () => {
     vi.mocked(db.getRecentNotes).mockResolvedValue([]);
     vi.mocked(db.getNote).mockImplementation(async id => id === 'replacement' ? { ...summary('replacement'), content: doc('') } : null);
     await mount();
-    expect(db.updateNote).toHaveBeenCalledWith('replacement', expect.any(String), precious);
+    expect(db.updateNote).toHaveBeenCalledWith('replacement', expect.any(String), precious, version);
     expect(readActiveNoteSnapshot()?.content).toContain('precious unsaved body');
     expect(state.editor.noteId).toBe('replacement');
+  });
+
+  it('keeps both versions when a recovery marker points at a nonempty, divergent note', async () => {
+    const precious = doc('Original draft', 'unsaved body');
+    writeActiveNoteSnapshot({ id: 'missing', content: precious, baseUpdatedAt: version, unsaved: true });
+    localStorage.setItem('notefast_recovered_note_id', JSON.stringify({ sourceId: 'missing', recoveredId: 'replacement' }));
+    vi.mocked(db.getRecentNotes).mockResolvedValue([]);
+    vi.mocked(db.getNote).mockImplementation(async id => id === 'replacement'
+      ? { ...summary(id), content: doc('Original draft', 'independently saved edits') } : null);
+    await mount();
+    expect(db.updateNote).toHaveBeenCalledTimes(1);
+    expect(db.updateNote).toHaveBeenCalledWith('copy', expect.any(String), precious);
+    expect(readActiveNoteSnapshot()).toMatchObject({ id: 'copy', content: precious });
+  });
+
+  it('never borrows a current summary revision to overwrite a note with an unversioned draft', async () => {
+    const draft = doc('a', 'unversioned local edit');
+    writeActiveNoteSnapshot({ id: 'a', content: draft, baseUpdatedAt: '', unsaved: true });
+    await mount();
+    await act(async () => { await state.editor.onUpdate('a', draft, 'a'); });
+    expect(db.updateNote).toHaveBeenCalledTimes(1);
+    expect(db.updateNote).toHaveBeenCalledWith('copy', 'a', draft);
+    expect(readActiveNoteSnapshot()).toMatchObject({ id: 'copy', content: draft });
   });
 
   it('keeps the library locked until every requested deletion settles (B05)', async () => {
@@ -97,6 +120,26 @@ describe('Remaining App data-integrity and command regressions', () => {
     if (action === 'onDuplicateNote') expect(vi.mocked(db.createNoteWithContent).mock.calls[0][1]).toContain('LATEST EDIT');
     else if (action === 'onExportNote') expect(vi.mocked(downloadFile).mock.calls[0][1]).toContain('LATEST EDIT');
     else expect(vi.mocked(copyToClipboard).mock.calls[0][0]).toContain('LATEST EDIT');
+  });
+
+  it('waits for a confirmed Markdown write and reports the actual filename', async () => {
+    await mount(); await palette();
+    const write = deferred<string>();
+    vi.mocked(downloadFile).mockReturnValueOnce(write.promise);
+    let operation!: Promise<void>;
+    await act(async () => { operation = state.palette.onExportNote(); });
+    expect(downloadFile).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain('Exported');
+    await act(async () => { write.resolve('a (1).md'); await operation; });
+    expect(host.textContent).toContain('Exported "a (1).md"');
+  });
+
+  it('does not report a successful export when Downloads is unavailable', async () => {
+    await mount(); await palette();
+    vi.mocked(downloadFile).mockRejectedValueOnce(new Error('Disk full'));
+    await act(async () => { await state.palette.onExportNote(); });
+    expect(host.textContent).toContain('Could not write to Downloads');
+    expect(host.textContent).not.toContain('Exported');
   });
 
   it('updates the duplicate first H1 to match its Copy metadata title (B13)', async () => {

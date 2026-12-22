@@ -1,10 +1,18 @@
 import { Node, InputRule } from "@tiptap/react";
 import { TextSelection, NodeSelection, Plugin, EditorState, Transaction } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { isMermaidLanguage } from "./mermaidPreview";
 
-/** Move into a paragraph directly after a divider, creating one if needed. */
+/** These blocks have no visible inline text to merge or overwrite. */
+export function isDisplayBlock(node: ProseMirrorNode): boolean {
+  return (node.isAtom && node.isBlock) ||
+    (node.type.name === "codeBlock" && isMermaidLanguage(node.attrs.language));
+}
+
+/** Move into a paragraph directly after a display block, creating one if needed. */
 export function selectParagraphAfterDivider(tr: Transaction, dividerPos: number): boolean {
   const divider = tr.doc.nodeAt(dividerPos);
-  if (divider?.type.name !== "horizontalRule" && divider?.type.name !== "image") return false;
+  if (!divider || !isDisplayBlock(divider)) return false;
   const after = dividerPos + divider.nodeSize;
   const $after = tr.doc.resolve(after);
   if ($after.nodeAfter?.type.name !== "paragraph") {
@@ -201,7 +209,7 @@ export const HorizontalRuleExtension = Node.create({
       props: {
         handleTextInput(view, _from, _to, text) {
           const { selection } = view.state;
-          if (!(selection instanceof NodeSelection) || selection.node.type.name !== "horizontalRule") return false;
+          if (!(selection instanceof NodeSelection)) return false;
           const tr = view.state.tr;
           if (!selectParagraphAfterDivider(tr, selection.from)) return false;
           view.dispatch(tr.insertText(text).scrollIntoView());
@@ -211,8 +219,7 @@ export const HorizontalRuleExtension = Node.create({
           beforeinput(view, event) {
             const { selection } = view.state;
             if (!event.inputType.startsWith("insert") ||
-                !(selection instanceof NodeSelection) ||
-                selection.node.type.name !== "horizontalRule") return false;
+                !(selection instanceof NodeSelection)) return false;
             const tr = view.state.tr;
             if (!selectParagraphAfterDivider(tr, selection.from)) return false;
             view.dispatch(tr.scrollIntoView());

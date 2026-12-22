@@ -1,6 +1,7 @@
 import { type Editor, Extension } from "@tiptap/react";
 import { NodeSelection, Selection, TextSelection, Plugin, PluginKey } from "@tiptap/pm/state";
 import { joinBackward } from "@tiptap/pm/commands";
+import { CellSelection } from "@tiptap/pm/tables";
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
 import "@tiptap/extension-underline";
@@ -11,6 +12,7 @@ import {
   findBlockAtPos,
 } from "../extensions/BlockSelection";
 import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
+import { isDisplayBlock } from "./horizontalRuleExtension";
 import { isHyperActive, matchesEvent } from "../lib/settingsSync";
 import { getStoredCommandsConfig, DEFAULT_COMMANDS } from "../lib/commandsConfig";
 
@@ -462,10 +464,18 @@ export const ShortcutsExtension = Extension.create({
   },
 });
 
-/**
- * Handles Backspace when cursor is at the very beginning of a paragraph ($from.parentOffset === 0).
- * Selects a preceding divider, or applies the normal merge or deletion for other blocks.
- */
+// At a block boundary, select an image or diagram before allowing deletion.
+// Merging into a Mermaid block would put visible prose into its hidden source.
+function selectDisplayBlockBefore(view: EditorView, boundary: number): boolean {
+  const { state, dispatch } = view;
+  const previous = state.doc.resolve(boundary).nodeBefore;
+  if (!previous || !isDisplayBlock(previous)) return false;
+  const selection = NodeSelection.create(state.doc, boundary - previous.nodeSize);
+  dispatch(state.tr.setSelection(selection).scrollIntoView());
+  return true;
+}
+
+/** Handles Backspace at the very beginning of a paragraph. */
 export function handleBackspaceAtStart(editor: { view: EditorView }): boolean {
   const { state, dispatch } = editor.view;
   const { selection } = state;
@@ -478,24 +488,10 @@ export function handleBackspaceAtStart(editor: { view: EditorView }): boolean {
   const beforePos = $from.before();
   if (beforePos <= 0) return false;
 
-  const $before = state.doc.resolve(beforePos);
-  const nodeBefore = $before.nodeBefore;
-  if (!nodeBefore) return false;
+  if (!state.doc.resolve(beforePos).nodeBefore) return false;
+  if (selectDisplayBlockBefore(editor.view, beforePos)) return true;
 
-  if (nodeBefore.type.name === "horizontalRule") {
-    const dividerPos = beforePos - nodeBefore.nodeSize;
-    dispatch(state.tr.setSelection(NodeSelection.create(state.doc, dividerPos)).scrollIntoView());
-    return true;
-  }
-
-  // Case 1: Preceding node is another atom
-  if (nodeBefore.isAtom) {
-    const tr = state.tr.delete(beforePos - nodeBefore.nodeSize, beforePos);
-    dispatch(tr);
-    return true;
-  }
-
-  // Case 2: Preceding node is a container or textblock
+  // Preceding node is a container or textblock.
   try {
     const prevSel = Selection.near(state.doc.resolve(beforePos - 1), -1);
     if (!prevSel) return false;
@@ -577,17 +573,43 @@ export function handleDeleteLineOrBlock(editor: { view: EditorView }): boolean {
 
   const { $from } = selection;
 
+  // Resolving a nested selection as a top-level line could delete the entire
+  // table, quote or list item, including siblings outside the selection.
+  const spansNestedBlocks = ($from.depth > 1 || selection.$to.depth > 1) &&
+    !$from.sameParent(selection.$to);
+  if (selection instanceof CellSelection || selection instanceof NodeSelection || spansNestedBlocks) {
+    dispatch(state.tr.deleteSelection().scrollIntoView());
+    view.focus();
+    return true;
+  }
+
+  if (selection.empty && $from.parentOffset === 0 && $from.parent.isTextblock &&
+      selectDisplayBlockBefore(view, $from.before())) return true;
+
+  // A line-clear shortcut must not erase sibling paragraphs, nested lists or
+  // attachments along with their enclosing cell, quote or list item.
+  if ($from.depth > 1 && $from.parent.isTextblock && $from.parent.type.name !== "codeBlock" &&
+      $from.node(-1).childCount > 1) {
+    const pos = $from.before();
+    const tr = state.tr.replaceWith(pos, $from.after(), state.schema.nodes.paragraph.create());
+    tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+    dispatch(tr);
+    view.focus();
+    return true;
+  }
+
   // 2. Table cell: clear table cell contents to an empty paragraph
   for (let d = $from.depth; d > 0; d--) {
     const node = $from.node(d);
-    if (node.type.name === "tableCell" || node.type.name === "tableHeader") {
+    if (d === $from.depth - 1 && $from.parent.type.name !== "codeBlock" &&
+        (node.type.name === "tableCell" || node.type.name === "tableHeader")) {
       const cellPos = $from.before(d);
       let tr = state.tr.replaceWith(
         cellPos + 1,
         cellPos + node.nodeSize - 1,
         state.schema.nodes.paragraph.create()
       );
-      tr = tr.setSelection(TextSelection.create(tr.doc, cellPos + 1));
+      tr = tr.setSelection(TextSelection.create(tr.doc, cellPos + 2));
       dispatch(tr);
       view.focus();
       return true;

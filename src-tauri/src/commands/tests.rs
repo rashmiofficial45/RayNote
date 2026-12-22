@@ -31,6 +31,18 @@ fn exported_markdown(content: &str) -> String {
 }
 
 #[test]
+fn markdown_export_keeps_plain_json_and_finder_visible_filenames() {
+    let dir = std::env::temp_dir().join(format!("raynote_json_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let content = r#"{"content":[{"type":"text","text":"only a part"}],"other":"keep me"}"#;
+    let path = write_db_export_note(&dir, ".config", content, 0).unwrap();
+    let result = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(result.contains(content), "{result}");
+    assert!(!path.file_name().unwrap().to_string_lossy().starts_with('.'));
+}
+
+#[test]
 fn test_exports_support_long_unicode_titles_and_control_characters() {
     let dir = std::env::temp_dir().join(format!("raynote_long_exports_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -257,8 +269,8 @@ fn database_export_preserves_images_after_moving_folder_and_reports_partial_fail
     let insert = |title: &str, content: &str, pinned| {
         db.create_note(&Note {
             id: title.into(), title: title.into(), content: content.into(),
-            preview: String::new(), created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(), is_pinned: pinned,
+            preview: String::new(), created_at: crate::timestamp::now(),
+            updated_at: crate::timestamp::now(), is_pinned: pinned,
         }).unwrap();
     };
     insert("Pictures", &document, false);
@@ -366,4 +378,37 @@ fn complete_insert_returns_durable_metadata_and_never_leaves_a_placeholder() {
     drop(conn);
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn markdown_export_keeps_list_markers_on_headings() {
+    for (list, item, marker) in [
+        ("bulletList", "listItem", "-"),
+        ("orderedList", "listItem", "1."),
+        ("taskList", "taskItem", "- [x]"),
+    ] {
+        let doc = serde_json::json!({"type":"doc","content":[{"type":list,"content":[
+            {"type":item,"attrs":{"checked":true},"content":[
+                {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Plan"}]}
+            ]}
+        ]}]});
+        assert_eq!(exported_markdown(&doc.to_string()).trim(), format!("{marker} ## Plan"));
+    }
+}
+
+#[test]
+fn bulk_markdown_keeps_code_inside_one_table_row() {
+    let doc = serde_json::json!({"type":"doc","content":[
+        {"type":"heading","attrs":{"level":2},"content":[
+            {"type":"text","text":"Start"},{"type":"hardBreak"},{"type":"text","text":"End"}
+        ]},
+        {"type":"table","content":[{"type":"tableRow","content":[
+            {"type":"tableCell","content":[{"type":"codeBlock","attrs":{"language":"js"},
+                "content":[{"type":"text","text":"x | y\na < b ![x](image.png)"}]}]},
+            {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"Keep"}]}]}
+        ]}]}
+    ]});
+    let md = exported_markdown(&doc.to_string());
+    assert!(md.contains("## Start<br>End"), "{md}");
+    assert!(md.contains("x &#124; y&#10;a &#60; b !&#91;x&#93;(image&#46;png)</code></pre> | Keep |"), "{md}");
 }

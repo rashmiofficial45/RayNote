@@ -11,7 +11,7 @@
  * - Recency-Preserving: Every `get()` promotes the entry to the front of the LRU queue.
  */
 
-import { FAST_BOOT_CONTENT_LIMIT, safeLocalStorageSetItem, clearActiveNoteSnapshot, readActiveNoteSnapshot, writeActiveNoteSnapshot } from "./storage";
+import { FAST_BOOT_CONTENT_LIMIT, LOCAL_DRAFT_CONTENT_LIMIT, safeLocalStorageSetItem, clearActiveNoteSnapshot, readActiveNoteSnapshot, writeActiveNoteSnapshot } from "./storage";
 
 export interface CachedNote {
   id: string;
@@ -71,7 +71,7 @@ export class NoteLRUCache {
     if (previous?.unsaved && previous.id !== id) return false;
     // Leave large documents to the native crash journal. Web Storage serializes
     // synchronously and quota failure would leave an older snapshot in place.
-    if (unsaved && content.length > 256 * 1024) return false;
+    if (unsaved && content.length > LOCAL_DRAFT_CONTENT_LIMIT) return false;
     if (unsaved || (content && content.length <= FAST_BOOT_CONTENT_LIMIT)) {
       return writeActiveNoteSnapshot({ id, content, baseUpdatedAt: baseUpdatedAt || "", unsaved });
     } else {

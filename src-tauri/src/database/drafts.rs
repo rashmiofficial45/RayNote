@@ -14,6 +14,7 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Header {
     id: String,
     title: String,
@@ -24,6 +25,8 @@ struct Header {
     order: Vec<usize>,
     #[serde(default)]
     sizes: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crc32: Option<u32>,
 }
 
 fn failure(error: impl ToString) -> rusqlite::Error {
@@ -59,7 +62,7 @@ fn stage(
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let mut file = opts.open(&temp)?;
     let result = (|| {
-        let mut header = serde_json::to_vec(&Header {
+        let mut metadata = Header {
             id: id.into(),
             title: title.into(),
             base: base.map(str::to_owned),
@@ -69,7 +72,20 @@ fn stage(
             sizes: media
                 .map(|m| m.images.iter().map(String::len).collect())
                 .unwrap_or_default(),
-        })?;
+            crc32: None,
+        };
+        // Cover the revision, title, image map and all bytes without buffering
+        // a second copy of an image-heavy document.
+        let mut checksum = crc32fast::Hasher::new();
+        checksum.update(&serde_json::to_vec(&metadata)?);
+        checksum.update(body.as_bytes());
+        if let Some(media) = media {
+            for image in &media.images {
+                checksum.update(image.as_bytes());
+            }
+        }
+        metadata.crc32 = Some(checksum.finalize());
+        let mut header = serde_json::to_vec(&metadata)?;
         header.push(b'\n');
         file.write_all(&header)?;
         file.write_all(body.as_bytes())?;
@@ -88,6 +104,61 @@ fn stage(
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+fn decode_draft<'a>(raw: &'a [u8], path: &Path, dir: &Path) -> Result<(Header, std::borrow::Cow<'a, str>)> {
+    let raw = std::str::from_utf8(raw).map_err(failure)?;
+    let (header, body) = raw
+        .split_once('\n')
+        .ok_or_else(|| failure("Incomplete draft"))?;
+    let mut h: Header = serde_json::from_str(header).map_err(failure)?;
+    if let Some(expected) = h.crc32.take() {
+        let mut checksum = crc32fast::Hasher::new();
+        checksum.update(&serde_json::to_vec(&h).map_err(failure)?);
+        checksum.update(body.as_bytes());
+        if checksum.finalize() != expected {
+            return Err(failure("Draft checksum mismatch"));
+        }
+        h.crc32 = Some(expected);
+    }
+    let (template, mut payload) = body
+        .split_at_checked(h.length)
+        .ok_or_else(|| failure("Truncated draft"))?;
+    let mut images = Vec::new();
+    for &length in &h.sizes {
+        let (image, rest) = payload
+            .split_at_checked(length)
+            .ok_or_else(|| failure("Truncated image"))?;
+        images.push(image);
+        payload = rest;
+    }
+    let expanded = if h.order.is_empty() {
+        None
+    } else {
+        Some(
+            expand(template, &images, &h.order)
+                .ok_or_else(|| failure("Invalid image references"))?,
+        )
+    };
+    if path != dir.join(filename(&h.id).map_err(failure)?) || !payload.is_empty() {
+        return Err(failure("Draft metadata mismatch"));
+    }
+    let content = expanded.map_or(std::borrow::Cow::Borrowed(template), std::borrow::Cow::Owned);
+    // Old journals have no checksum. Validate document structure after expanding
+    // image placeholders, while continuing to accept legacy plain-text notes.
+    if content.trim_start().starts_with('{') {
+        #[derive(Deserialize)]
+        struct Document {
+            #[serde(rename = "type")]
+            kind: String,
+            content: Vec<serde::de::IgnoredAny>,
+        }
+        let doc: Document = serde_json::from_str(&content).map_err(failure)?;
+        if doc.kind != "doc" || doc.content.is_empty() {
+            return Err(failure("Invalid draft document"));
+        }
+    }
+    Ok((h, content))
 }
 
 impl Database {
@@ -150,7 +221,7 @@ impl Database {
     }
 
     // Only called during startup, before commands can mutate this library.
-    pub(super) fn replay_drafts(&self) -> Result<()> {
+    pub(super) fn replay_drafts(&mut self) -> Result<()> {
         let dir = self.drafts_dir();
         if !dir.try_exists().map_err(failure)? {
             return Ok(());
@@ -160,40 +231,30 @@ impl Database {
             if path.extension().and_then(|s| s.to_str()) != Some("draft") {
                 continue;
             }
-            let raw = fs::read_to_string(&path).map_err(failure)?;
-            let (header, body) = raw
-                .split_once('\n')
-                .ok_or_else(|| failure("Incomplete draft"))?;
-            let h: Header = serde_json::from_str(header).map_err(failure)?;
-            let (template, mut payload) = body
-                .split_at_checked(h.length)
-                .ok_or_else(|| failure("Truncated draft"))?;
-            let mut images = Vec::new();
-            for &length in &h.sizes {
-                let (image, rest) = payload
-                    .split_at_checked(length)
-                    .ok_or_else(|| failure("Truncated image"))?;
-                images.push(image);
-                payload = rest;
-            }
-            let expanded = if h.order.is_empty() {
-                None
-            } else {
-                Some(
-                    expand(template, &images, &h.order)
-                        .ok_or_else(|| failure("Invalid image references"))?,
-                )
+            // Only isolate invalid content. I/O and database failures must still
+            // stop startup so an unread or unsaved revision cannot be overwritten.
+            let raw = fs::read(&path).map_err(failure)?;
+            let (h, content) = match decode_draft(&raw, &path, &dir) {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    let saved = dir.join(format!("{}.damaged", Uuid::new_v4()));
+                    fs::rename(&path, saved).map_err(failure)?;
+                    self.damaged_drafts += 1;
+                    eprintln!("RayNote preserved an invalid recovery draft: {error}");
+                    continue;
+                }
             };
-            let body = expanded.as_deref().unwrap_or(template);
-            if path != dir.join(filename(&h.id).map_err(failure)?) || !payload.is_empty() {
-                return Err(failure("Draft metadata mismatch"));
-            }
+            let body = content.as_ref();
             let current = self.get_note(&h.id)?;
             let committed = current
                 .as_ref()
                 .is_some_and(|n| n.content == body && n.title == h.title);
             if !committed {
-                if h.base.is_some() && current.as_ref().map(|n| &n.updated_at) == h.base.as_ref() {
+                // Older journals have no integrity check. Recover them as a separate
+                // note, so even a valid-looking damaged file cannot overwrite SQLite.
+                if h.crc32.is_some() && h.base.is_some()
+                    && current.as_ref().map(|n| &n.updated_at) == h.base.as_ref()
+                {
                     self.update_note_if_current(&h.id, &h.title, body, h.base.as_deref())?
                         .ok_or_else(|| failure("Draft revision changed during recovery"))?;
                 } else if let Some(copy) = self.get_note(&h.copy_id)? {
@@ -202,7 +263,7 @@ impl Database {
                         return Err(failure("Recovery copy changed"));
                     }
                 } else {
-                    let now = chrono::Utc::now().to_rfc3339();
+                    let now = crate::timestamp::now();
                     self.create_note_with_preview(&Note {
                         id: h.copy_id,
                         title: format!("Recovered — {}", h.title),
@@ -224,6 +285,82 @@ impl Database {
 mod tests {
     use super::*;
     use base64::Engine;
+
+    #[test]
+    fn invalid_drafts_are_preserved_without_blocking_valid_recovery() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let db = seed(&dir);
+        let drafts = db.drafts_dir();
+        stage(&drafts, "a", "Photo", "new", Some("v1"), None).unwrap();
+        drop(db);
+        fs::write(drafts.join("62.draft"), b"partial").unwrap();
+        fs::write(drafts.join("63.draft"), [255]).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+        assert_eq!(db.damaged_drafts, 2);
+        assert_eq!(db.get_note("a").unwrap().unwrap().content, "new");
+        let mut files: Vec<_> = fs::read_dir(&drafts).unwrap()
+            .map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+        files.sort();
+        assert_eq!(files, [b"partial".to_vec(), vec![255]]);
+        drop(db);
+        assert_eq!(Database::new(dir.clone()).unwrap().damaged_drafts, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn same_length_damage_never_replaces_the_saved_revision() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let db = seed(&dir);
+        let drafts = db.drafts_dir();
+        let file = drafts.join(filename("a").unwrap());
+        let body = r#"{"type":"doc","content":[{"type":"paragraph"}]}"#;
+        stage(&drafts, "a", "Photo", body, Some("v1"), None).unwrap();
+        drop(db);
+        let raw = fs::read_to_string(&file).unwrap();
+        let (head, _) = raw.split_once('\n').unwrap();
+        let mut legacy: Header = serde_json::from_str(head).unwrap();
+        legacy.crc32 = None;
+        let old = format!("{}\n{body}", serde_json::to_string(&legacy).unwrap());
+        for damaged in [
+            raw.replace("crc32", "crc33"),
+            raw.replace("Photo", "Ph0to"),
+            raw.replace("paragraph", "paragrapX"),
+            format!("{}!", &old[..old.len() - 1]),
+        ] {
+            fs::write(&file, damaged).unwrap();
+            let reopened = Database::new(dir.clone()).unwrap();
+            assert_eq!(reopened.damaged_drafts, 1);
+            assert_eq!(reopened.get_note("a").unwrap().unwrap().content, "original");
+        }
+        fs::write(&file, old).unwrap();
+        let reopened = Database::new(dir.clone()).unwrap();
+        assert_eq!(reopened.get_note("a").unwrap().unwrap().content, "original");
+        assert_eq!(reopened.get_note(&legacy.copy_id).unwrap().unwrap().content, body);
+        drop(reopened);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_packed_image_does_not_modify_the_saved_note() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let db = seed(&dir);
+        let drafts = db.drafts_dir();
+        let media = PackedImages {
+            images: vec!["data:image/png;base64,AAAA".into()],
+            order: vec![0],
+        };
+        let template = "{\"type\":\"doc\",\"content\":[{\"type\":\"image\",\"attrs\":{\"src\":\"\0\"}}]}";
+        stage(&drafts, "a", "Photo", template, Some("v1"), Some(&media)).unwrap();
+        drop(db);
+        let file = drafts.join(filename("a").unwrap());
+        let raw = fs::read_to_string(&file).unwrap();
+        fs::write(&file, raw.replace("AAAA", "BAAA")).unwrap();
+        let reopened = Database::new(dir.clone()).unwrap();
+        assert_eq!(reopened.damaged_drafts, 1);
+        assert_eq!(reopened.get_note("a").unwrap().unwrap().content, "original");
+        drop(reopened);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn seed(dir: &Path) -> Database {
         let db = Database::new(dir.to_owned()).unwrap();
@@ -399,6 +536,48 @@ mod tests {
                 .unwrap(),
             2
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ignored_update_preserves_the_journal_until_replay_succeeds() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let db = seed(&dir);
+        let file = db.drafts_dir().join(filename("a").unwrap());
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER skip_save BEFORE UPDATE ON notes
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        let saved = db.save_editor_note("a", "Local", "pending", Some("v1"), true, None);
+        assert_eq!(db.get_note("a").unwrap().unwrap().content, "original");
+        assert!(saved.is_err() && file.exists(), "save result: {saved:?}");
+        drop(db);
+        let db = Database::new(dir.clone()).unwrap();
+        assert_eq!(db.get_note("a").unwrap().unwrap().content, "pending");
+        assert!(!file.exists());
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ignored_recovery_copy_insert_cannot_discard_the_pending_draft() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut db = seed(&dir);
+        let file = db.drafts_dir().join(filename("a").unwrap());
+        stage(&db.drafts_dir(), "a", "Local", "pending", Some("stale"), None).unwrap();
+        db.writer.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER skip_copy BEFORE INSERT ON notes
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ).unwrap();
+        let replay = db.replay_drafts();
+        assert!(replay.is_err() && file.exists(), "replay result: {replay:?}");
+        assert_eq!(db.get_note_count().unwrap(), 1);
+        drop(db);
+        let db = Database::new(dir.clone()).unwrap();
+        assert_eq!(db.get_note_count().unwrap(), 2);
+        assert_eq!(db.search_documents("pending", 10).unwrap().len(), 1);
+        assert!(!file.exists());
+        drop(db);
         fs::remove_dir_all(dir).unwrap();
     }
 
