@@ -1,0 +1,58 @@
+name: Sync RayNote Homebrew cask
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+  # Repair a missed sync without rebuilding or republishing the app.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raynote-homebrew
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.repository == 'rashmiofficial45/RayNote' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test release and cask validation
+        run: python3 -B -m unittest discover -s scripts -p test_sync_homebrew.py
+      - name: Check out the tap with its dedicated write key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rashmiofficial45/homebrew-raynote
+          ref: main
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      - name: Verify the published installer and update the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ inputs.release_tag }}
+        run: python3 scripts/sync_homebrew.py tap/Casks/raynote.rb "$EXPECTED_TAG"
+      - name: Publish only the verified cask
+        working-directory: tap
+        run: |
+          ruby -c Casks/raynote.rb
+          git diff --check
+          if ! git diff --quiet -- Casks/raynote.rb; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            version=$(awk -F'"' '/^  version "/ {print $2}' Casks/raynote.rb)
+            git commit -m "chore(cask): update RayNote to $version" -- Casks/raynote.rb
+          fi
+          git push origin HEAD:refs/heads/main
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"

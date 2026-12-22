@@ -104,3 +104,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release-assets.py publish "$GITHUB_REPOSITORY" "$RAYNOTE_RELEASE_TAG" "$RUNNER_TEMP/raynote-release"
+
+  homebrew:
+    needs: publish
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      release_tag: ${{ inputs.release_tag || github.ref_name }}
