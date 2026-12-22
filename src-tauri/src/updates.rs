@@ -9,6 +9,18 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 const STATE_EVENT: &str = "app-update-state";
 pub const UPDATE_EXIT_CODE: i32 = 76;
 const CHECK_ERROR: &str = "Could not check for an update. Try again.";
+// GitHub can take over 45 seconds to connect to the redirected release asset.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+
+async fn check_with_retry<T, E, F: std::future::Future<Output = Result<T, E>>>(
+    mut check: impl FnMut() -> F,
+    transient: impl FnOnce(&E) -> bool,
+) -> Result<T, E> {
+    match check().await {
+        Err(error) if transient(&error) => check().await,
+        result => result,
+    }
+}
 const SAVE_ERROR: &str = "Your notes could not be saved. The update was canceled.";
 const INSTALL_ERROR: &str = "Could not install the update. Check that RayNote is in an Applications folder you can write to, then try again.";
 
@@ -145,11 +157,15 @@ pub async fn check_for_app_update(
     updates.publish(&app);
     let result = match app
         .updater_builder()
-        .timeout(Duration::from_secs(30))
-        .configure_client(|client| client.https_only(true).read_timeout(Duration::from_secs(45)))
+        .timeout(CHECK_TIMEOUT)
+        .configure_client(|client| client.https_only(true).read_timeout(CHECK_TIMEOUT))
         .build()
     {
-        Ok(updater) => updater.check().await,
+        Ok(updater) => check_with_retry(
+            || updater.check(),
+            |error| matches!(error, tauri_plugin_updater::Error::Reqwest(e)
+                if e.is_timeout() || e.is_connect()),
+        ).await,
         Err(error) => Err(error),
     };
     let state = match result {
@@ -300,6 +316,27 @@ pub fn install_ready(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_feed_allows_one_transport_retry_only() {
+        assert!(CHECK_TIMEOUT > Duration::from_secs(46));
+        for (first, second, expected, attempts) in [
+            (Ok(1), Ok(2), Ok(1), 1),
+            (Err("timeout"), Ok(2), Ok(2), 2),
+            (Err("timeout"), Err("timeout"), Err("timeout"), 2),
+            (Err("invalid feed"), Ok(2), Err("invalid feed"), 1),
+        ] {
+            let mut count = 0;
+            let result = tauri::async_runtime::block_on(check_with_retry(
+                || {
+                    count += 1;
+                    std::future::ready(if count == 1 { first } else { second })
+                },
+                |e| *e == "timeout",
+            ));
+            assert_eq!((result, count), (expected, attempts));
+        }
+    }
 
     #[test]
     fn reports_bytes_without_inventing_a_download_percentage() {
