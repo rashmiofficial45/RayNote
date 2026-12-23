@@ -1,0 +1,130 @@
+"""Exercise release gates locally without calling GitHub or using signing credentials."""
+
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location("release_assets", Path(__file__).with_name("release-assets.py"))
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+REPO = "rashmiofficial45/RayNote"
+VERSION = "0.1.10"
+TAG = "v" + VERSION
+
+
+class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(release, "ROOT", root))
+        self.enterContext(patch.dict(os.environ, {
+            "MACOSX_DEPLOYMENT_TARGET": "11.0", release.APP_PUBLIC_KEY: "fixture-key",
+            "RAYNOTE_RELEASE_MODE": "adhoc",
+        }))
+        native = root / "src-tauri"
+        native.mkdir()
+        self.lock = native / "Cargo.lock"
+        self.lock.write_text(f'[[package]]\nname="raynote"\nversion="{VERSION}"\n')
+        (native / "Cargo.toml").write_text(f'[package]\nname="raynote"\nversion="{VERSION}"\n')
+        release.write_json(root / "package.json", {"version": VERSION})
+        self.config = native / "tauri.conf.json"
+        self.updater = {"pubkey": "fixture-key", "requireSignedVersion": True,
+                        "endpoints": [f"https://github.com/{REPO}/releases/latest/download/latest.json"]}
+        release.write_json(self.config, {
+            "identifier": "com.raynote.desktop", "version": VERSION,
+            "bundle": {"macOS": {"minimumSystemVersion": "11.0"}},
+            "plugins": {"updater": self.updater},
+        })
+        self.output = root / "release.json"
+
+    def test_matching_config(self):
+        release.configure(REPO, TAG, self.output)
+        self.assertEqual(release.read_json(self.output)["plugins"]["updater"], self.updater)
+
+    def test_missing_stale_or_duplicate_lock_entry(self):
+        entry = self.lock.read_text()
+        for bad in (entry.replace("raynote", "other"), entry.replace(VERSION, "0.1.9"), entry * 2):
+            self.lock.write_text(bad)
+            with self.assertRaisesRegex(SystemExit, "Cargo.lock"):
+                release.validate_tag(TAG)
+
+    def test_incompatible_updater_stops_before_config_write(self):
+        config = release.read_json(self.config)
+        for change in ({"pubkey": "different-key"}, {"endpoints": []}, {"requireSignedVersion": False}):
+            config["plugins"]["updater"] = self.updater | change
+            release.write_json(self.config, config)
+            with self.assertRaises(SystemExit) as error:
+                release.configure(REPO, TAG, self.output)
+            self.assertNotIn("fixture-key", str(error.exception))
+            self.assertNotIn("different-key", str(error.exception))
+            self.assertFalse(self.output.exists())
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.api = self.enterContext(patch.object(release, "github_json"))
+        self.run = self.enterContext(patch.object(release.subprocess, "run"))
+        for name in ("rayNote.dmg", f"rayNote_{VERSION}_x64.dmg", f"rayNote_{VERSION}_aarch64.dmg"):
+            (self.folder / name).write_bytes(b"universal")
+        archive = release.UPDATE_ARCHIVE
+        (self.folder / archive).write_bytes(b"archive")
+        (self.folder / (archive + ".sig")).write_text("fixture-signature")
+        release.write_json(self.folder / "latest.json", {
+            "version": VERSION, "notes": "Release notes", "archive_size": len(b"archive"),
+            "platforms": {platform: {
+                "signature": "fixture-signature",
+                "url": f"https://github.com/{REPO}/releases/download/{TAG}/{archive}",
+            } for platform in release.PLATFORMS},
+        })
+        self.sums = self.folder / "SHA256SUMS"
+        self.sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
+                                     for p in self.folder.iterdir()))
+        self.draft = {"tag_name": TAG, "draft": True, "prerelease": False, "assets": [
+            {"name": p.name, "state": "uploaded", "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
+            for p in self.folder.iterdir()
+        ]}
+        old = {"tag_name": "v0.1.9", "draft": False, "prerelease": False}
+        self.before = [[old]]
+        self.after = [[self.draft], [old]]
+        self.api.side_effect = [{"visibility": "public"}, self.before, self.after]
+
+    def test_matching_assets_promote_complete_draft(self):
+        release.publish(REPO, TAG, self.folder)
+        create, edit = [call.args[0] for call in self.run.call_args_list]
+        self.assertEqual(create[:4], ["gh", "release", "create", TAG])
+        self.assertIn("--draft", create)
+        self.assertIn("--verify-tag", create)
+        self.assertEqual(edit, ["gh", "release", "edit", TAG, "--repo", REPO, "--draft=false", "--latest"])
+
+    def test_duplicate_checksum_stops_before_github(self):
+        self.sums.write_text(self.sums.read_text() + self.sums.read_text().splitlines()[0] + "\n")
+        with self.assertRaisesRegex(SystemExit, "Duplicate"):
+            release.publish(REPO, TAG, self.folder)
+        self.api.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_preexisting_draft_blocks_create(self):
+        self.before.append([self.draft])
+        with self.assertRaisesRegex(SystemExit, "already exists"):
+            release.publish(REPO, TAG, self.folder)
+        self.run.assert_not_called()
+
+    def test_newer_stable_on_later_page_during_upload_blocks_promotion(self):
+        self.after.append([{"tag_name": "v0.1.11", "draft": False, "prerelease": False}])
+        with self.assertRaisesRegex(SystemExit, "must increase"):
+            release.publish(REPO, TAG, self.folder)
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.args[0][2], "create")
+
+    def test_unverified_asset_blocks_promotion(self):
+        self.draft["assets"][0]["digest"] = None
+        with self.assertRaisesRegex(SystemExit, "complete draft"):
+            release.publish(REPO, TAG, self.folder)
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.args[0][2], "create")

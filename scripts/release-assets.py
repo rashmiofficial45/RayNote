@@ -44,8 +44,11 @@ def validate_tag(tag):
     package = read_json(ROOT / "package.json")
     with (ROOT / "src-tauri/Cargo.toml").open("rb") as file:
         cargo = tomllib.load(file)
-    if {config["version"], package["version"], cargo["package"]["version"]} != {version}:
-        raise SystemExit("The tag, Tauri config, package.json, and Cargo.toml versions must match.")
+    with (ROOT / "src-tauri/Cargo.lock").open("rb") as file:
+        lock = tomllib.load(file)
+    locked = [entry["version"] for entry in lock.get("package", []) if entry["name"] == "raynote"]
+    if locked != [version] or {config["version"], package["version"], cargo["package"]["version"]} != {version}:
+        raise SystemExit("The tag, Tauri config, package.json, Cargo.toml and raynote in Cargo.lock must match.")
     return config
 
 
@@ -53,9 +56,15 @@ def configure(repo, tag, output):
     config = validate_tag(tag)
     if os.environ.get("MACOSX_DEPLOYMENT_TARGET") != config["bundle"]["macOS"]["minimumSystemVersion"]:
         raise SystemExit("The release deployment target must match the Tauri configuration.")
-    public_key = os.environ[APP_PUBLIC_KEY].strip()
+    public_key = os.environ.get(APP_PUBLIC_KEY, "").strip()
     if not public_key:
         raise SystemExit(f"Set {APP_PUBLIC_KEY} to the Tauri updater public key.")
+    updater = config.get("plugins", {}).get("updater", {})
+    if updater.get("pubkey") != public_key:
+        raise SystemExit(f"{APP_PUBLIC_KEY} must match the updater public key in tauri.conf.json.")
+    endpoints = [f"https://github.com/{repo}/releases/latest/download/latest.json"]
+    if updater.get("endpoints") != endpoints or updater.get("requireSignedVersion") is not True:
+        raise SystemExit("The Tauri updater must use the release repository's latest.json and require signed versions.")
     notarized = os.environ.get("RAYNOTE_RELEASE_MODE") == "notarized"
     macos = {"hardenedRuntime": notarized}
     if notarized:
@@ -64,7 +73,7 @@ def configure(repo, tag, output):
         "bundle": {"createUpdaterArtifacts": True, "macOS": macos},
         "plugins": {"updater": {
             "pubkey": public_key,
-            "endpoints": [f"https://github.com/{repo}/releases/latest/download/latest.json"],
+            "endpoints": endpoints,
             "requireSignedVersion": True,
         }},
     })
@@ -124,6 +133,22 @@ def github_json(repo, path):
     ))
 
 
+def checked_release(repo, tag, version):
+    # An external publisher can advance Latest while the draft is uploading.
+    match = None
+    for page in github_json(repo, "/releases?per_page=100"):
+        for release in page:
+            other_tag = release["tag_name"]
+            if other_tag == tag:
+                if match is not None:
+                    raise SystemExit(f"Multiple releases found for {tag}. Inspect them before retrying.")
+                match = release
+            elif not release["draft"] and not release["prerelease"] and TAG_PATTERN.fullmatch(other_tag):
+                if parse_tag(other_tag) >= version:
+                    raise SystemExit("The stable update version must increase.")
+    return match
+
+
 def publish(repo, tag, output):
     version = parse_tag(tag)
     installers = {"rayNote.dmg", f"rayNote_{tag[1:]}_aarch64.dmg", f"rayNote_{tag[1:]}_x64.dmg"}
@@ -134,8 +159,12 @@ def publish(repo, tag, output):
     actual_names = {path.name for path in output.iterdir() if path.is_file()}
     if actual_names != expected_names | {"SHA256SUMS"}:
         raise SystemExit("The release asset set is incomplete or unexpected.")
-    digests = dict(line.split("  ", 1)[::-1] for line in
-                   (output / "SHA256SUMS").read_text(encoding="utf-8").splitlines())
+    digests = {}
+    for line in (output / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.partition("  ")
+        if name in digests or not name or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise SystemExit("Duplicate or malformed release checksum entry.")
+        digests[name] = digest
     if digests.keys() != expected_names:
         raise SystemExit("Release checksum names do not match the expected assets.")
     if len({digests[name] for name in installers}) != 1:
@@ -158,14 +187,8 @@ def publish(repo, tag, output):
     if github_json(repo, "")["visibility"] != "public":
         raise SystemExit("The updater requires a public release feed accessible without a token.")
 
-    releases = [release for page in github_json(repo, "/releases?per_page=100") for release in page]
-    for release in releases:
-        other_tag = release["tag_name"]
-        if other_tag == tag:
-            raise SystemExit(f"A release or draft already exists for {tag}. Inspect it before retrying.")
-        if not release["draft"] and not release["prerelease"] and TAG_PATTERN.fullmatch(other_tag):
-            if parse_tag(other_tag) >= version:
-                raise SystemExit("The stable update version must increase.")
+    if checked_release(repo, tag, version) is not None:
+        raise SystemExit(f"A release or draft already exists for {tag}. Inspect it before retrying.")
 
     subprocess.run(
         ["gh", "release", "create", tag, "--repo", repo, "--draft", "--verify-tag", "--notes-file", "-",
@@ -173,12 +196,12 @@ def publish(repo, tag, output):
         check=True, input=manifest["notes"], text=True,
     )
     # Keep this release invisible to updaters until GitHub confirms every uploaded byte.
-    releases = [release for page in github_json(repo, "/releases?per_page=100") for release in page]
-    draft = next((release for release in releases if release["tag_name"] == tag), None)
+    draft = checked_release(repo, tag, version)
     if draft is None:
         raise SystemExit("The uploaded GitHub release draft could not be found.")
     uploaded = {asset["name"]: asset.get("digest") for asset in draft["assets"] if asset["state"] == "uploaded"}
-    if not draft["draft"] or uploaded != {name: f"sha256:{digest}" for name, digest in digests.items()}:
+    if (not draft["draft"] or draft["prerelease"] or len(draft["assets"]) != len(digests)
+            or uploaded != {name: f"sha256:{digest}" for name, digest in digests.items()}):
         raise SystemExit("GitHub did not verify the complete draft. Review it before publication.")
     subprocess.run(
         ["gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest"],

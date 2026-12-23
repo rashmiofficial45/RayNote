@@ -1,7 +1,11 @@
 import hashlib
+import json
+from pathlib import Path
+import subprocess
 import unittest
+from unittest.mock import call, patch
 
-from sync_homebrew import LEGACY_URL, URL, stable_version, update_cask, verify_installer
+from sync_homebrew import LEGACY_URL, URL, stable_version, update_cask, verified_release, verify_installer
 
 
 class HomebrewSyncTests(unittest.TestCase):
@@ -18,6 +22,76 @@ class HomebrewSyncTests(unittest.TestCase):
                        for name in names]
         self.assets.append({"name": "SHA256SUMS", "state": "uploaded",
                             "digest": "sha256:" + hashlib.sha256(self.sums).hexdigest()})
+
+    def fake_gh(self, args, **kwargs):
+        if args[1] == "api":
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.release | {"assets": self.assets}))
+        self.assertEqual(args[:4], ["gh", "release", "download", "v" + self.version])
+        directory = Path(args[args.index("--dir") + 1])
+        self.assertFalse(list(directory.iterdir()))
+        (directory / "rayNote.dmg").write_bytes(self.installer)
+        (directory / "SHA256SUMS").write_bytes(self.sums)
+        return subprocess.CompletedProcess(args, 0)
+
+    @patch("sync_homebrew.time.sleep")
+    @patch("sync_homebrew.subprocess.run")
+    def test_latest_catches_up_then_download_recovers(self, gh, sleep):
+        directories = []
+
+        def delayed(args, **kwargs):
+            if gh.call_count == 1:
+                return subprocess.CompletedProcess(args, 0, json.dumps(self.release | {"tag_name": "v0.1.9"}))
+            if args[1] == "release":
+                directories.append(Path(args[-1]))
+                if len(directories) == 1:
+                    (directories[0] / "rayNote.dmg").write_bytes(b"partial")
+                    raise subprocess.CalledProcessError(1, args, stderr="HTTP 503: Service Unavailable")
+            return self.fake_gh(args, **kwargs)
+
+        gh.side_effect = delayed
+        self.assertEqual(verified_release("v0.1.10"), (self.version, self.digest))
+        self.assertEqual([c.args[0][1] for c in gh.call_args_list], ["api", "api", "release", "api", "release"])
+        self.assertEqual(sleep.call_args_list, [call(5), call(15)])
+        self.assertNotEqual(*directories)
+        self.assertFalse(any(directory.exists() for directory in directories))
+
+    @patch("sync_homebrew.time.sleep")
+    @patch("sync_homebrew.subprocess.run")
+    def test_manual_sync_retries_temporary_reads(self, gh, sleep):
+        def interrupted(args, **kwargs):
+            if gh.call_count == 1:
+                raise subprocess.TimeoutExpired(args, 30)
+            if gh.call_count == 2:
+                raise subprocess.CalledProcessError(1, args, stderr="read: connection reset by peer")
+            return self.fake_gh(args, **kwargs)
+
+        gh.side_effect = interrupted
+        self.assertEqual(verified_release(""), (self.version, self.digest))
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("sync_homebrew.time.sleep")
+    @patch("sync_homebrew.subprocess.run")
+    def test_stale_latest_stops_without_downloading(self, gh, sleep):
+        gh.side_effect = self.fake_gh
+        with self.assertRaisesRegex(ValueError, "Latest is still"):
+            verified_release("v0.1.11")
+        self.assertEqual([c.args[0][1] for c in gh.call_args_list], ["api"] * 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("sync_homebrew.time.sleep")
+    @patch("sync_homebrew.subprocess.run")
+    def test_permanent_failures_stop_immediately(self, gh, sleep):
+        for message in ("HTTP 401", "HTTP 403", "release not found"):
+            gh.side_effect = subprocess.CalledProcessError(1, ["gh"], stderr=message)
+            with self.assertRaises(subprocess.CalledProcessError):
+                verified_release("")
+        gh.side_effect = self.fake_gh
+        with self.assertRaisesRegex(ValueError, "differs"):
+            verified_release("v0.1.9")
+        self.installer = b"mismatched image"
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            verified_release("v0.1.10")
+        sleep.assert_not_called()
 
     def test_stable_tag_and_manual_retry(self):
         for tag in ("", "v0.1.10"):

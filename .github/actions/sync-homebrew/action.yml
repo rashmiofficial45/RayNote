@@ -21,7 +21,7 @@ runs:
         fi
     - name: Test release and cask validation
       shell: bash
-      run: python3 -B -m unittest discover -s scripts -p test_sync_homebrew.py
+      run: python3 -B -m unittest discover -b -s scripts -p 'test_*.py'
     - name: Check out the tap with its dedicated write key
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:

@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+import time
 
 
 REPO = "rashmiofficial45/RayNote"
@@ -16,11 +18,18 @@ URL = f'  url "{BASE_URL}rayNote.dmg"'
 LEGACY_URL = '  url "' + BASE_URL + 'rayNote_#{version}_aarch64.dmg"'
 
 
+class LatestPending(ValueError):
+    """GitHub still reports a previous stable version after publication."""
+
+
 def stable_version(release, expected_tag):
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not re.fullmatch("v" + VERSION, tag):
         raise ValueError("Expected a published stable RayNote version.")
     if expected_tag and tag != expected_tag:
+        if (re.fullmatch("v" + VERSION, expected_tag)
+                and tuple(map(int, tag[1:].split("."))) < tuple(map(int, expected_tag[1:].split(".")))):
+            raise LatestPending(f"Latest is still {tag}, waiting for {expected_tag}.")
         raise ValueError(f"Latest release {tag} differs from the requested {expected_tag}.")
     return tag[1:]
 
@@ -60,19 +69,61 @@ def update_cask(text, version, digest):
     return text.replace(LEGACY_URL, URL, 1)
 
 
+def fetch_release(expected_tag):
+    response = subprocess.run(["gh", "api", f"repos/{REPO}/releases/latest"],
+                              check=True, capture_output=True, text=True, timeout=30)
+    release = json.loads(response.stdout)
+    version = stable_version(release, expected_tag)
+    name = "rayNote.dmg"
+    with tempfile.TemporaryDirectory() as temp:
+        subprocess.run(["gh", "release", "download", "v" + version, "--repo", REPO,
+                        "--pattern", name, "--pattern", "SHA256SUMS", "--dir", temp],
+                       check=True, capture_output=True, text=True, timeout=120)
+        digest = verify_installer(release["assets"], version, Path(temp, "SHA256SUMS").read_bytes(),
+                                  Path(temp, name).read_bytes())
+    return version, digest
+
+
+def transient_read_error(message):
+    status = re.search(r"\bHTTP(?:/\d(?:\.\d)?)? (\d{3})\b", message, re.I)
+    if status:
+        return int(status[1]) in {408, 429, 500, 502, 503, 504}
+    message = message.lower()
+    return any(text in message for text in (
+        "i/o timeout", "tls handshake timeout", "context deadline exceeded",
+        "connection timed out", "connection reset by peer", "unexpected eof",
+        "temporary failure in name resolution",
+    ))
+
+
+def verified_release(expected_tag):
+    # Each retry rechecks Latest and discards partial downloads. Keep all
+    # mutations outside the retry loop, even when the final read times out.
+    for delay in (5, 15, None):
+        try:
+            return fetch_release(expected_tag)
+        except (LatestPending, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            retryable = True
+            if isinstance(error, subprocess.CalledProcessError):
+                # Keep the CLI diagnostic visible on failure, without logging
+                # temporary signed download URLs returned by the CDN.
+                message = re.sub(r"https?://\S+", "[URL]", error.stderr or "").strip()
+                retryable = transient_read_error(message)
+            else:
+                message = str(error)
+            if not retryable or delay is None:
+                print(message, file=sys.stderr)
+                raise
+            print(f"{message} Retrying release reads in {delay} seconds.", flush=True)
+            time.sleep(delay)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cask", type=Path)
     parser.add_argument("expected_tag", nargs="?", default="")
     args = parser.parse_args()
-    release = json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/latest"]))
-    version = stable_version(release, args.expected_tag)
-    name = "rayNote.dmg"
-    with tempfile.TemporaryDirectory() as temp:
-        subprocess.run(["gh", "release", "download", "v" + version, "--repo", REPO,
-                        "--pattern", name, "--pattern", "SHA256SUMS", "--dir", temp], check=True)
-        digest = verify_installer(release["assets"], version, Path(temp, "SHA256SUMS").read_bytes(),
-                                  Path(temp, name).read_bytes())
+    version, digest = verified_release(args.expected_tag)
     if args.cask.is_symlink() or args.cask.parent.is_symlink():
         raise ValueError("Expected a regular cask file in the tap.")
     before = args.cask.read_text(encoding="utf-8")
