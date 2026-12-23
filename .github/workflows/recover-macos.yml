@@ -1,0 +1,70 @@
+name: Recover unavailable Mac runner
+run-name: Check Mac capacity failure for run ${{ inputs.run_id || github.event.workflow_run.id }}
+
+on:
+  workflow_run:
+    workflows: ["Publish RayNote for macOS"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Inspect an earlier release run without retrying or publishing
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: >-
+      github.repository == 'rashmiofficial45/RayNote' && !github.event.repository.private &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      tag: ${{ steps.inspect.outputs.tag }}
+      commit: ${{ steps.inspect.outputs.commit }}
+      tag_object: ${{ steps.inspect.outputs.tag_object }}
+    steps:
+      # Only the trusted default branch supplies code. Never run the failed
+      # job's checkout or download its artifacts in this workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Inspect the original attempt
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.run_id || github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 scripts/release-assets.py inspect-run "$GITHUB_REPOSITORY" "$SOURCE_RUN"
+
+  retry:
+    needs: inspect
+    # A manual inspection, a rerun of this job or a dispatched fallback can
+    # never launch another build. Only the first tag failure is eligible.
+    if: github.event_name == 'workflow_run' && github.run_attempt == 1 && needs.inspect.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Request one universal build on Intel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.inspect.outputs.tag }}
+          COMMIT: ${{ needs.inspect.outputs.commit }}
+          TAG_OBJECT: ${{ needs.inspect.outputs.tag_object }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f release_tag="$TAG" -f intel_runner=true \
+            -f expected_commit="$COMMIT" -f expected_tag_object="$TAG_OBJECT"

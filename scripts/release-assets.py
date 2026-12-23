@@ -102,14 +102,9 @@ def prepare(repo, tag, archive, output, scratch):
     minisign_file = scratch / "signature.minisign"
     public_file.write_bytes(raw_public_key)
     minisign_file.write_bytes(raw_signature)
-    subprocess.run(
-        ["minisign", "-Vm", str(archive), "-p", str(public_file), "-x", str(minisign_file)],
-        check=True,
-    )
-    comment = next((line for line in raw_signature.decode().splitlines()
-                    if line.startswith("trusted comment: ")), "")
-    if f"version:{version}" not in comment.split("\t"):
-        raise SystemExit("The updater artifact signature must bind the release version.")
+    # Check both the bytes and the authenticated version before copying any assets.
+    verifier = Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / "verify-updater"
+    subprocess.run([verifier, archive, public_file, minisign_file, version], check=True)
 
     shutil.copyfile(archive, output / UPDATE_ARCHIVE)
     shutil.copyfile(signature_file, output / signature_file.name)
@@ -147,6 +142,67 @@ def checked_release(repo, tag, version):
                 if parse_tag(other_tag) >= version:
                     raise SystemExit("The stable update version must increase.")
     return match
+
+
+def runner_fallback(repo, run_id, expected_attempt):
+    """Read-only classification. Never retry a job that started on a Mac."""
+    if repo != "rashmiofficial45/RayNote" or not re.fullmatch(r"[1-9][0-9]*", run_id):
+        raise SystemExit("Expected a RayNote release run ID.")
+    path = f"/actions/runs/{run_id}"
+    run = github_json(repo, path)
+    tag, commit = run["head_branch"], run["head_sha"]
+    attempt = run["run_attempt"]
+    if (run["path"] != ".github/workflows/release.yml" or run["event"] != "push"
+            or (run.get("head_repository") or {}).get("full_name") != repo
+            or run["status"] != "completed" or run["conclusion"] != "failure"
+            or (expected_attempt and str(attempt) != expected_attempt)
+            or not TAG_PATTERN.fullmatch(tag or "") or not re.fullmatch(r"[a-f0-9]{40}", commit)):
+        print("No recovery for this event, source, attempt or result.")
+        return
+
+    jobs = github_json(repo, f"{path}/attempts/{attempt}/jobs")["jobs"]
+    builds = [job for job in jobs if job["name"] == "build"]
+    if len(builds) != 1 or any(j["conclusion"] != "skipped" for j in jobs if j["name"] != "build"):
+        print("Unexpected job set or a downstream job already ran.")
+        return
+    build = builds[0]
+    if (build["conclusion"] != "cancelled" or build["labels"] != ["macos-15"]
+            or build["runner_id"] or build["runner_name"] or build["steps"]):
+        print("The build was assigned or started. Inspect its logs.")
+        return
+    annotations = github_json(repo, f"/check-runs/{build['id']}/annotations")
+    if not any(a["annotation_level"] == "failure" and
+               "job was not acquired by Runner of type hosted" in a["message"] for a in annotations):
+        print("No confirmed GitHub runner allocation failure.")
+        return
+    print(f"Confirmed Apple Silicon runner allocation failure for {tag}.")
+
+    # Don't replace a newer pending release in the shared concurrency group.
+    recent = github_json(repo, "/actions/workflows/release.yml/runs")["workflow_runs"]
+    if not recent or any(r["run_number"] > run["run_number"] for r in recent):
+        print("A newer release run exists or the workflow history is unavailable.")
+        return
+    if checked_release(repo, tag, parse_tag(tag)) is not None:
+        print("A release or draft already exists.")
+        return
+    ref = github_json(repo, f"/git/ref/tags/{tag}")["object"]
+    tag_object = ref["sha"]
+    if not re.fullmatch(r"[a-f0-9]{40}", tag_object):
+        raise SystemExit("Invalid tag object.")
+    target = github_json(repo, f"/git/tags/{tag_object}")["object"] if ref["type"] == "tag" else ref
+    if target["type"] != "commit" or target["sha"] != commit:
+        raise SystemExit("The tag no longer points to the original release commit.")
+    return {"tag": tag, "commit": commit, "tag_object": tag_object}
+
+
+def inspect_run(repo, run_id):
+    plan = runner_fallback(repo, run_id, os.environ.get("SOURCE_ATTEMPT"))
+    if plan:
+        print(f"Eligible for one Intel build of {plan['tag']} at {plan['commit']}.")
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                for key, value in plan.items():
+                    print(f"{key}={value}", file=output)
 
 
 def publish(repo, tag, output):
@@ -213,6 +269,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("validate-tag").add_argument("tag")
+    inspect = commands.add_parser("inspect-run")
+    inspect.add_argument("repo")
+    inspect.add_argument("run_id")
     for command in ("configure", "prepare", "publish"):
         subparser = commands.add_parser(command)
         subparser.add_argument("repo")
@@ -224,7 +283,8 @@ def main():
             subparser.add_argument("scratch", type=Path)
     args = vars(parser.parse_args())
     command = args.pop("command")
-    {"validate-tag": validate_tag, "configure": configure, "prepare": prepare, "publish": publish}[command](**args)
+    {"validate-tag": validate_tag, "inspect-run": inspect_run, "configure": configure,
+     "prepare": prepare, "publish": publish}[command](**args)
 
 
 if __name__ == "__main__":

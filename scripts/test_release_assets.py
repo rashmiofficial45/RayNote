@@ -128,3 +128,83 @@ class PublishTests(unittest.TestCase):
             release.publish(REPO, TAG, self.folder)
         self.run.assert_called_once()
         self.assertEqual(self.run.call_args.args[0][2], "create")
+
+
+class RunnerRecoveryTests(unittest.TestCase):
+    """GitHub reports a failed workflow but a cancelled, unassigned build."""
+
+    def setUp(self):
+        self.commit = "a" * 40
+        self.tag_object = "b" * 40
+        self.run = {
+            "head_branch": TAG, "head_sha": self.commit, "head_repository": {"full_name": REPO},
+            "event": "push", "path": ".github/workflows/release.yml", "run_attempt": 1,
+            "status": "completed", "conclusion": "failure", "run_number": 17,
+        }
+        self.build = {"id": 12, "name": "build", "runner_id": 0, "runner_name": "",
+                      "steps": [], "labels": ["macos-15"], "conclusion": "cancelled"}
+        self.jobs = [self.build, {"name": "publish", "conclusion": "skipped"},
+                     {"name": "homebrew", "conclusion": "skipped"}]
+        self.errors = [{"annotation_level": "failure", "message":
+                        "The job was not acquired by Runner of type hosted even after multiple attempts"}]
+        self.history = [self.run]
+        self.releases = []
+        self.target = {"type": "commit", "sha": self.commit}
+        self.responses = {
+            "/actions/runs/1": self.run, "/actions/runs/1/attempts/1/jobs": {"jobs": self.jobs},
+            "/check-runs/12/annotations": self.errors,
+            "/actions/workflows/release.yml/runs": {"workflow_runs": self.history},
+            "/releases?per_page=100": [self.releases],
+            f"/git/ref/tags/{TAG}": {"object": {"type": "tag", "sha": self.tag_object}},
+            f"/git/tags/{self.tag_object}": {"object": self.target},
+        }
+        self.enterContext(patch.object(release, "github_json", side_effect=lambda _, path: self.responses[path]))
+
+    def test_one_eligible_build_is_bound_to_both_revisions(self):
+        self.assertEqual(release.runner_fallback(REPO, "1", "1"), {
+            "tag": TAG, "commit": self.commit, "tag_object": self.tag_object,
+        })
+        self.target["sha"] = "c" * 40
+        with self.assertRaisesRegex(SystemExit, "original release commit"):
+            release.runner_fallback(REPO, "1", "1")
+
+    def test_no_recursion_cancellation_or_untrusted_source(self):
+        for field, value in [
+            ("event", "workflow_dispatch"), ("event", "pull_request"),
+            ("conclusion", "cancelled"), ("conclusion", "success"), ("status", "queued"),
+            ("path", ".github/workflows/other.yml"), ("head_repository", {"full_name": "other/fork"}),
+            ("head_branch", "main"), ("head_branch", "v0.1.2\ncommit=bad"), ("run_attempt", 2),
+        ]:
+            with self.subTest(field=field, value=value), patch.dict(self.run, {field: value}):
+                self.assertIsNone(release.runner_fallback(REPO, "1", "1"))
+
+    def test_no_retry_after_any_runner_started_or_if_failure_is_ambiguous(self):
+        for field, value in [
+            ("runner_id", 1), ("runner_name", "Mac"), ("steps", [{"name": "Test"}]),
+            ("labels", ["macos-15-intel"]), ("conclusion", "failure"),
+        ]:
+            with self.subTest(field=field), patch.dict(self.build, {field: value}):
+                self.assertIsNone(release.runner_fallback(REPO, "1", "1"))
+        with patch.dict(self.jobs[1], {"conclusion": "failure"}):
+            self.assertIsNone(release.runner_fallback(REPO, "1", "1"))
+        self.errors.clear()
+        self.assertIsNone(release.runner_fallback(REPO, "1", "1"))
+
+    def test_never_displace_newer_work_or_duplicate_a_draft_or_release(self):
+        self.history.append({"run_number": 18})
+        self.assertIsNone(release.runner_fallback(REPO, "1", "1"))
+        self.history.pop()
+        for draft in (True, False):
+            self.releases[:] = [{"tag_name": TAG, "draft": draft, "prerelease": False}]
+            self.assertIsNone(release.runner_fallback(REPO, "1", "1"))
+
+    def test_manual_inspection_never_sets_dispatch_outputs(self):
+        output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "output"
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "SOURCE_ATTEMPT": "1",
+                                     "GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            release.inspect_run(REPO, "1")
+            self.assertFalse(output.exists())
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_run"
+            release.inspect_run(REPO, "1")
+            self.assertEqual(output.read_text().splitlines(),
+                             [f"tag={TAG}", f"commit={self.commit}", f"tag_object={self.tag_object}"])

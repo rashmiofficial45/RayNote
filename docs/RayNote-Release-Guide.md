@@ -6,7 +6,7 @@
 
 ## 🗺️ How one update reaches users
 
-1. **GitHub builds the app.** The [release workflow](https://github.com/rashmiofficial45/RayNote/blob/main/.github/workflows/release.yml) checks the tag against the project version, runs tests and builds one universal app for Apple Silicon and Intel.
+1. **GitHub builds the app.** The [release workflow](https://github.com/rashmiofficial45/RayNote/blob/main/.github/workflows/release.yml) checks the tag against the project version, runs tests and builds one universal app for Apple Silicon and Intel. It requests an Apple Silicon host first. If GitHub cannot assign one, RayNote automatically requests an Intel host once for the same tag.
 2. **GitHub publishes the update.** It verifies the DMG, `rayNote.app.tar.gz`, its `.sig` signature, `latest.json` and `SHA256SUMS` in a draft, then marks the release **Latest**.
 3. **The website follows Latest.** Both download buttons use [the permanent download link](https://raynote.rashmiranjanparija.in/download). It redirects to the latest `rayNote.dmg`. An app release needs no website deployment. Changes to website text, design or screenshots still need a separate deployment.
 4. **Existing Macs see the update.** RayNote checks [latest.json](https://github.com/rashmiofficial45/RayNote/releases/latest/download/latest.json) about 10 seconds after startup and every six hours while running. Users choose **Update & Restart**. RayNote verifies the download, saves pending edits and checks the database backup before installing. Your own Mac follows the same process.
@@ -132,6 +132,7 @@ One native test writes sample text to the macOS clipboard. Save any clipboard co
 pnpm exec tsc --noEmit &&
 pnpm test:regression &&
 cargo test --manifest-path src-tauri/Cargo.toml --locked &&
+cargo test --manifest-path scripts/verify-updater/Cargo.toml --locked &&
 pnpm audit --prod --audit-level high &&
 python3 -B -m unittest discover -b -s scripts -p 'test_*.py' &&
 echo "Release checks passed"
@@ -218,7 +219,7 @@ RUN_ID=$(gh run list --repo rashmiofficial45/RayNote --workflow release.yml --ev
 test -n "$RUN_ID" && gh run watch "$RUN_ID" --repo rashmiofficial45/RayNote --exit-status
 ```
 
-For a manual dispatch, use the run URL printed by `gh workflow run`. The command above only finds tag pushes.
+The command above follows the original tag push. If it ends with **The job was not acquired**, open [Recover unavailable Mac runner](https://github.com/rashmiofficial45/RayNote/actions/workflows/recover-macos.yml). A successful retry request starts a separate **Publish vX.Y.Z on Intel** run in [Publish RayNote for macOS](https://github.com/rashmiofficial45/RayNote/actions/workflows/release.yml). Follow that run through all three jobs. GitHub keeps the original run red even after the release succeeds. For a manual dispatch, use the URL printed by `gh workflow run`.
 
 - [ ] **build** passed. The workflow checked configuration and versions, tested the app, checked both CPU architectures and signed the updater.
 - [ ] **publish** passed. The publish job checked the build commit and remote tag, validated the uploaded draft and marked the release **Latest**.
@@ -304,9 +305,12 @@ gh workflow run release.yml --repo rashmiofficial45/RayNote \
   --ref main -f release_tag="$TAG"
 ```
 
-### GitHub cannot allocate an Apple Silicon runner
+### GitHub cannot allocate a Mac
 
-Wait for the run to finish. If the job failed before building because no runner was available, check that no release or draft exists for this tag. After confirming the tag is on `main`, start one manual build on a [standard Intel Mac runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). It still builds the universal app and runs the full test suite. The Intel runner runs frontend tests serially.
+1. **Wait for the allocation result.** A queued job can still start. The [recovery workflow](https://github.com/rashmiofficial45/RayNote/blob/main/.github/workflows/recover-macos.yml) checks the completed tag run, the build's runner assignment and GitHub's failure annotation. A confirmed allocation failure before the first step qualifies for one automatic retry. A user cancellation, failed test, signing error or publication error stops the process.
+2. **Check the Intel run.** Recovery pins the original commit and the current tag object. Both hosts run the full suite, build both architectures and verify the signed archive and version using the same Rust library as the app updater. The Intel host runs frontend tests serially. Building the verifier from locked Rust sources avoids building Homebrew tools from source. The Homebrew cask still updates after publication.
+3. **If no retry starts**, inspect the recovery log. A newer release run, a changed tag, an existing draft or an existing release can block recovery. To inspect an old run without releasing anything, choose **Run workflow** in **Recover unavailable Mac runner** and enter its numeric run ID.
+4. **If both pools are unavailable**, wait for capacity. Confirm no active or newer release, draft or published release exists for this version, and confirm the tag still points to the reviewed commit on `main`. Use the original tag for one manual request. Choose `intel_runner=false` for Apple Silicon or `true` for Intel. Manual requests never trigger another automatic fallback.
 
 ```bash
 gh workflow run release.yml --repo rashmiofficial45/RayNote \

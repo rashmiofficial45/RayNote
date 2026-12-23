@@ -1,0 +1,9 @@
+[package]
+name = "verify-updater"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Keep this in sync with the verifier used by tauri-plugin-updater.
+minisign-verify = "=0.3.0"
