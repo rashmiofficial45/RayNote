@@ -57,7 +57,12 @@ jobs:
       - name: Run regression tests and dependency audit
         run: |
           pnpm exec tsc --noEmit
-          pnpm test
+          # Keep timing-sensitive editor tests from competing on shared Intel CPUs.
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            pnpm test --maxWorkers=1
+          else
+            pnpm test
+          fi
           cargo test --manifest-path src-tauri/Cargo.toml --locked
           pnpm audit --prod --audit-level high
       - name: Prepare packaging tools
