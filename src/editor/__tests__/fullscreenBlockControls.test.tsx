@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { FullscreenBlockControls } from "../FullscreenBlockControls";
+import * as haptics from "../../lib/haptics";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,6 +70,7 @@ it("finds the closest fullscreen list item without measuring every row and pause
 });
 
 it("keeps a drop on its own row stable and moves an ordered item exactly once on a fast release", () => {
+  const feedback = vi.spyOn(haptics, "performHaptic").mockResolvedValue();
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const scroll = document.body.appendChild(document.createElement("div"));
@@ -110,10 +112,12 @@ it("keeps a drop on its own row stable and moves an ordered item exactly once on
     const grip = start();
     send(grip, "pointerup", 212, 2);
     expect(editor.getJSON()).toEqual(initial);
+    expect(feedback).not.toHaveBeenCalled();
     send(grip, "pointerup", 212);
     expect(editor.state.doc.child(1).child(2).textContent).toBe("Two");
     expect(editor.commands.undo()).toBe(true);
     expect(editor.getJSON()).toEqual(initial);
+    expect(feedback).toHaveBeenCalledExactlyOnceWith("alignment");
   } finally {
     act(() => root.unmount());
     editor.destroy();

@@ -364,13 +364,32 @@ pub async fn toggle_pin(db: State<'_, Arc<Database>>, id: String) -> Result<bool
     .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FeedbackKind {
+    Alignment,
+    LevelChange,
+}
+
+#[tauri::command]
+pub fn perform_haptic(window: tauri::WebviewWindow, kind: FeedbackKind) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window.run_on_main_thread(move || crate::feedback::pulse(kind));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, kind);
+}
+
 #[tauri::command]
 pub fn start_native_drag(window: tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use objc2::msg_send;
         use objc2::runtime::AnyObject;
-        use tauri_nspanel::objc2_foundation::{NSPoint, NSRect};
+        use tauri_nspanel::objc2_foundation::NSPoint;
+        #[cfg(debug_assertions)]
+        use tauri_nspanel::objc2_foundation::NSRect;
 
         let ns_window_ptr = window.ns_window().map_err(|e| e.to_string())? as *mut AnyObject;
         unsafe {
@@ -417,28 +436,20 @@ pub fn start_native_drag(window: tauri::WebviewWindow) -> Result<(), String> {
                     pressure: 1.0f32
                 ];
 
-                let _: () = msg_send![ns_win, performWindowDragWithEvent: drag_event];
-
-                let after_frame: NSRect = msg_send![ns_win, frame];
-                #[cfg(debug_assertions)]
-                eprintln!(
-                    "=== AFTER DRAG: Frame=({:.1}, {:.1}, {:.1}x{:.1}) ===",
-                    after_frame.origin.x, after_frame.origin.y, after_frame.size.width, after_frame.size.height
-                );
-
                 use tauri::Manager;
-                if window.label() == "main" && !is_panel_fullscreen() {
-                    if let Ok(app_dir) = window.app_handle().path().app_data_dir() {
-                        let state_file = app_dir.join("window_state.json");
-                        let json = serde_json::json!({
-                            "x": after_frame.origin.x,
-                            "y": after_frame.origin.y,
-                            "width": after_frame.size.width,
-                            "height": after_frame.size.height
-                        });
-                        let _ = std::fs::write(state_file, json.to_string());
-                    }
+                let main = window.label() == "main";
+                if !main || !is_panel_fullscreen() {
+                    let file = if main {
+                        window.app_handle().path().app_data_dir().ok()
+                            .map(|dir| dir.join("window_state.json"))
+                    } else {
+                        None
+                    };
+                    // Tauri supplies a live NSWindow for this synchronous AppKit command.
+                    let native = &*ns_window_ptr.cast::<objc2_app_kit::NSWindow>();
+                    crate::feedback::begin_move(native, file);
                 }
+                let _: () = msg_send![ns_win, performWindowDragWithEvent: drag_event];
             }
         }
     }
@@ -623,10 +634,10 @@ pub fn set_native_window_frame(
                 let screen: *mut AnyObject = msg_send![ns_win, screen];
                 let screen = screen.as_ref().ok_or("Window has no active display")?;
                 let bounds: NSRect = msg_send![screen, visibleFrame];
-                let (x, y, width, height) = crate::window_geometry::resize_frame(
-                    (x, y, width, height),
-                    (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height),
-                );
+                let visible = (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+                let constrained = crate::window_geometry::resize_frame((x, y, width, height), visible);
+                let native = &*ns_window_ptr.cast::<objc2_app_kit::NSWindow>();
+                let (x, y, width, height) = crate::feedback::resize(native, constrained, visible, save);
                 let frame = NSRect {
                     origin: NSPoint { x, y },
                     size: NSSize { width, height },
@@ -639,6 +650,8 @@ pub fn set_native_window_frame(
                 }
 
                 if save && window.label() == "main" {
+                    // AppKit may round a half-point center to the backing pixel grid.
+                    let frame = native.frame();
                     use tauri::Manager;
                     if let Ok(app_dir) = window.app_handle().path().app_data_dir() {
                         let state_file = app_dir.join("window_state.json");

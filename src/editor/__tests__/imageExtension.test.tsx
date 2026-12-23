@@ -11,6 +11,7 @@ import { noteContentToMarkdown } from "../../lib/utils";
 
 import { ALL_COMMAND_ITEMS } from "../SlashCommand";
 import { getExtensions } from "../extensions";
+import * as haptics from "../../lib/haptics";
 
 describe("ImageExtension and Resizable Image Support", () => {
   it("includes ImageExtension in the default getExtensions() bundle", () => {
@@ -195,7 +196,7 @@ describe("ImageExtension and Resizable Image Support", () => {
             updateAttributes={updateAttributes}
             deleteNode={deleteNode}
             selected={true}
-            editor={null as any}
+            editor={{ isEditable: true } as Editor}
             getPos={() => 0}
             decorations={[]}
             innerDecorations={[] as any}
@@ -217,6 +218,16 @@ describe("ImageExtension and Resizable Image Support", () => {
     const cropBtn = buttons.find((b) => b.textContent?.includes("Crop"));
     expect(cropBtn).toBeDefined();
     expect(host.querySelectorAll('[title="Drag to resize image"]')).toHaveLength(2);
+    const feedback = vi.spyOn(haptics, "performHaptic").mockResolvedValue();
+    try {
+      host.querySelector<HTMLButtonElement>('[title="Align center"]')!.click();
+      expect(feedback).not.toHaveBeenCalled();
+      host.querySelector<HTMLButtonElement>('[title="Align left"]')!.click();
+      expect(updateAttributes).toHaveBeenCalledWith({ alignment: "left" });
+      expect(feedback).toHaveBeenCalledExactlyOnceWith("alignment");
+    } finally {
+      feedback.mockRestore();
+    }
 
     const box = imgTag!.parentElement!;
     const imageBlock = box.parentElement!;
@@ -234,6 +245,25 @@ describe("ImageExtension and Resizable Image Support", () => {
     expect(host.textContent).not.toContain("340 px");
     drag("pointerup", 640);
     expect(updateAttributes).toHaveBeenCalledWith({ width: "340px" });
+
+    const invoke = vi.fn();
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    try {
+      drag("pointerdown", 600);
+      drag("pointermove", 900);
+      drag("pointermove", 897);
+      drag("pointermove", 950);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      drag("pointermove", 650);
+      drag("pointermove", 910);
+      drag("pointermove", 300);
+      drag("pointerup", 300);
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(invoke.mock.calls.every(([name, args]) => name === "perform_haptic" && args.kind === "alignment")).toBe(true);
+      expect(updateAttributes).toHaveBeenCalledWith({ width: "80px" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     const cropAfterResize = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("Crop"));
 

@@ -2,6 +2,10 @@ pub mod database;
 pub mod search;
 pub mod commands;
 mod window_geometry;
+#[cfg(any(target_os = "macos", test))]
+mod alignment;
+#[cfg(target_os = "macos")]
+mod feedback;
 mod web_browsers;
 mod link_picker;
 mod timestamp;
@@ -798,6 +802,7 @@ pub fn run() {
                     watch_panel_leave(window);
                 }
                 panel_hover::install(app.handle().clone());
+                feedback::install(app.handle().clone());
             }
 
             // Initialize Menu Bar status item if preference is enabled (default true)
@@ -850,6 +855,7 @@ pub fn run() {
             toggle_pin,
             get_adjacent_note,
             start_native_drag,
+            perform_haptic,
             get_drag_diagnostics,
             get_native_window_frame,
             set_native_window_frame,

@@ -1,4 +1,4 @@
-type Frame = (f64, f64, f64, f64);
+pub(crate) type Frame = (f64, f64, f64, f64);
 
 pub fn reachable_frame(frame: Frame, screens: &[Frame]) -> Frame {
     if screens.is_empty() { return frame; }

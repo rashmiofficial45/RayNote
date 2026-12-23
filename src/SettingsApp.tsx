@@ -4,6 +4,7 @@ import { SoftwareUpdates } from "./components/SoftwareUpdates";
 import { SHOW_SOFTWARE_UPDATES_EVENT, useAppUpdateState } from "./lib/appUpdates";
 import { WebBrowserSetting } from "./components/WebBrowserSetting";
 import { GlassClaritySlider } from "./components/GlassClaritySlider";
+import { sliderHaptic } from "./lib/haptics";
 import { DEFAULT_ZOOM, readZoom, ZOOM_KEYS, type ZoomMode } from "./lib/zoom";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./lib/storage";
 import { requestEditorFlush } from "./lib/editorFlush";
@@ -578,6 +579,7 @@ function SettingsContent({ updates }: { updates: boolean }) {
 
   const handleTextOpacityChange = (val: number) => {
     const clamped = Math.min(100, Math.max(50, Math.round(val)));
+    sliderHaptic(textOpacity, clamped, 50, 100);
     setTextOpacity(clamped);
     setStoredTextOpacity(clamped);
   };

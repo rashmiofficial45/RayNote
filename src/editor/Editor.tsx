@@ -49,6 +49,7 @@ import { EditorContextMenu } from "./EditorContextMenu";
 import { resolveContextMenuState, ContextMenuState } from "./contextMenuUtils";
 import { LinkPopover, LinkPopoverData } from "./LinkPopover";
 import { safeOpenUrl } from "../lib/linkUtils";
+import { onTaskCheckboxChange } from "./taskCompletion";
 
 /**
  * Adaptive debounce thresholds based on ProseMirror document size proxy (content.size).
@@ -700,6 +701,7 @@ export function Editor({
           right: 0,
         },
         handleDOMEvents: {
+          change: onTaskCheckboxChange,
           click: (_view, event) => {
             if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
             const href = (event.target as Element | null)?.closest("a[href]")?.getAttribute("href");

@@ -8,8 +8,10 @@ import {
   Crop as CropIcon,
 } from "lucide-react";
 import { ImageCropModal } from "./ImageCropModal";
+import { edgeFeedback, performHaptic } from "../lib/haptics";
 
 export const ImageFullscreenContext = createContext(false);
+const MIN_IMAGE_WIDTH = 80;
 
 export function ImageComponent({
   editor,
@@ -28,6 +30,7 @@ export function ImageComponent({
     startX: number;
     width: number;
     maxWidth: number;
+    feedback: (width: number) => void;
     multiplier: number;
     originalStyle: string;
   } | null>(null);
@@ -75,7 +78,7 @@ export function ImageComponent({
   const handleResizeStart = (event: React.PointerEvent<HTMLDivElement>, side: "left" | "right") => {
     const box = boxRef.current;
     const container = containerRef.current;
-    if (!isFullscreen || event.button !== 0 || resize.current || !box || !container || !box.offsetWidth) return;
+    if (!isFullscreen || !editor.isEditable || event.button !== 0 || resize.current || !box || !container || !box.offsetWidth) return;
     event.preventDefault();
     event.stopPropagation();
     const zoom = box.getBoundingClientRect().width / box.offsetWidth;
@@ -87,14 +90,19 @@ export function ImageComponent({
       startX: event.clientX,
       width: box.offsetWidth,
       maxWidth: container.clientWidth,
+      feedback: edgeFeedback(box.offsetWidth, MIN_IMAGE_WIDTH, container.clientWidth),
       multiplier: (side === "right" ? 1 : -1) * (alignment === "center" ? 2 : 1) / zoom,
       originalStyle: box.style.width,
     };
     setIsResizing(true);
   };
 
-  const getResizeWidth = (drag: NonNullable<typeof resize.current>, clientX: number) =>
-    Math.round(Math.min(drag.maxWidth, Math.max(80, drag.width + (clientX - drag.startX) * drag.multiplier)));
+  const getResizeWidth = (drag: NonNullable<typeof resize.current>, clientX: number) => {
+    const target = drag.width + (clientX - drag.startX) * drag.multiplier;
+    const width = Math.round(Math.min(drag.maxWidth, Math.max(MIN_IMAGE_WIDTH, target)));
+    drag.feedback(width);
+    return width;
+  };
 
   const handleResizeMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = resize.current;
@@ -175,7 +183,11 @@ export function ImageComponent({
                   ["right", AlignRight],
                 ] as const).map(([value, Icon]) => (
                   <button key={value} type="button" aria-pressed={alignment === value}
-                    title={`Align ${value}`} onClick={() => updateAttributes({ alignment: value })}>
+                    title={`Align ${value}`} onClick={() => {
+                      if (alignment === value || !editor.isEditable) return;
+                      updateAttributes({ alignment: value });
+                      void performHaptic("alignment");
+                    }}>
                     <Icon size={15} aria-hidden="true" />
                   </button>
                 ))}

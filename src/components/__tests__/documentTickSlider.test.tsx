@@ -54,6 +54,27 @@ describe("DocumentTickSlider pointer scrubbing", () => {
     });
   }
 
+  it("only taps when a deliberate scrub reaches a new end, including on release", () => {
+    const invoke = vi.fn();
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    scrub("pointerdown", 100);
+    expect(invoke).not.toHaveBeenCalled();
+    scrub("pointerup", 315);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    scrub("pointerdown", 315);
+    scrub("pointerup", 320);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    scrub("pointerdown", 200);
+    scrub("pointercancel", 0);
+    container.scrollTop = 0;
+    container.dispatchEvent(new Event("scroll"));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    scrub("pointerdown", 200);
+    scrub("pointerup", 85);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls.every(([name, args]) => name === "perform_haptic" && args.kind === "alignment")).toBe(true);
+  });
+
   it.each([
     { start: 100, move: 275, release: 315, expected: 800 },
     { start: 300, move: 125, release: 85, expected: 0 },

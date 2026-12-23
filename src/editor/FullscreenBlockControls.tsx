@@ -5,6 +5,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { blockSelectionPluginKey, getBlockDom, type BlockInfo } from "../extensions/BlockSelection";
 import { scrollBlockBy } from "../extensions/useAutoScroll";
+import { performHaptic } from "../lib/haptics";
 import { getBlockSiblings, insertAdjacentBlock, isNoteTitle, moveBlockToBoundary } from "./fullscreenBlockActions";
 
 interface Props {
@@ -424,6 +425,7 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
               const scroller = scrollContainerRef.current;
               const scrollTop = scroller?.scrollTop ?? 0;
               if (moveBlockToBoundary(editor, drag.block, drag.boundary)) {
+                void performHaptic("alignment");
                 // Restoring after layout cancels any scroll anchoring or caret reveal from the move.
                 scroller?.scrollTo({ top: scrollTop, behavior: "instant" });
               }

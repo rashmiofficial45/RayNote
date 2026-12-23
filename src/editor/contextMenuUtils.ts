@@ -2,6 +2,7 @@ import { Editor } from "@tiptap/core";
 import { Selection } from "@tiptap/pm/state";
 import { blockSelectionPluginKey, copySelectedBlocks, deleteSelectedBlocks } from "../extensions/BlockSelection";
 import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
+import { toggleTaskAt } from "./taskCompletion";
 import { copyToClipboard, readFromClipboard } from "../lib/clipboard";
 import { sliceToMarkdown } from "./markdownUtils";
 import { safeOpenUrl } from "../lib/linkUtils";
@@ -430,16 +431,7 @@ export async function executeContextMenuAction(
     // ── Checklist Special ────────────────────────────────────
     case "toggleTaskItem": {
       if (state.taskItemPos !== undefined) {
-        const { state: pState, dispatch } = editor.view;
-        const node = pState.doc.nodeAt(state.taskItemPos);
-        if (node) {
-          dispatch(
-            pState.tr.setNodeMarkup(state.taskItemPos, undefined, {
-              ...node.attrs,
-              checked: !node.attrs.checked,
-            })
-          );
-        }
+        toggleTaskAt(editor.view, state.taskItemPos);
       }
       break;
     }

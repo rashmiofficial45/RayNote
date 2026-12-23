@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { edgeFeedback } from "../lib/haptics";
 
 interface DocumentTickSliderProps {
   scrollContainerRef: React.RefObject<HTMLElement | null>;
@@ -23,7 +24,11 @@ export function DocumentTickSlider({
   const activeIndexRef = useRef(0);
   const rafId = useRef<number | null>(null);
   const dragRafId = useRef<number | null>(null);
-  const activeDrag = useRef<{ pointerId: number; clientY: number } | null>(null);
+  const activeDrag = useRef<{
+    pointerId: number;
+    clientY: number;
+    feedback?: (ratio: number) => void;
+  } | null>(null);
 
   // Responsive: only hide on microscopic window size (< 180px width or < 140px height)
   useEffect(() => {
@@ -203,6 +208,7 @@ export function DocumentTickSlider({
           behavior: "smooth",
         });
       } else {
+        if (maxScroll > 20) activeDrag.current?.feedback?.(clampedRatio);
         container.scrollTop = targetY;
       }
     },
@@ -223,7 +229,13 @@ export function DocumentTickSlider({
     if (e.button !== 0 || activeDrag.current) return;
     e.preventDefault();
     e.stopPropagation();
-    activeDrag.current = { pointerId: e.pointerId, clientY: e.clientY };
+    const container = scrollContainerRef.current;
+    const range = container ? container.scrollHeight - container.clientHeight : 0;
+    activeDrag.current = {
+      pointerId: e.pointerId,
+      clientY: e.clientY,
+      feedback: container && range > 20 ? edgeFeedback(container.scrollTop / range, 0, 1) : undefined,
+    };
     setIsDragging(true);
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -245,7 +257,6 @@ export function DocumentTickSlider({
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activeDrag.current?.pointerId !== e.pointerId) return;
-    activeDrag.current = null;
     setIsDragging(false);
     if (dragRafId.current !== null) {
       cancelAnimationFrame(dragRafId.current);
@@ -255,6 +266,7 @@ export function DocumentTickSlider({
     if (e.type === "pointerup") {
       scrollToRatio(getRatioFromClientY(e.clientY));
     }
+    activeDrag.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }

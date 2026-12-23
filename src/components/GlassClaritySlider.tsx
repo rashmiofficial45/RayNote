@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Layers2 } from "lucide-react";
 import { getStoredGlassClarity, setStoredGlassClarity } from "../lib/theme";
+import { sliderHaptic } from "../lib/haptics";
 
 export function GlassClaritySlider({ label = "Liquid Glass", description }: {
   label?: string;
@@ -37,7 +38,11 @@ export function GlassClaritySlider({ label = "Liquid Glass", description }: {
           value={clarity}
           aria-describedby={description ? descriptionId : undefined}
           aria-valuetext={clarity === 0 ? "Solid" : clarity === 100 ? "Soft glass" : `${clarity}% clarity`}
-          onChange={(event) => setStoredGlassClarity(event.currentTarget.valueAsNumber)}
+          onChange={(event) => {
+            const next = event.currentTarget.valueAsNumber;
+            sliderHaptic(clarity, next, 0, 100);
+            setStoredGlassClarity(next);
+          }}
         />
         <span className="clarity-lens-path" aria-hidden="true">
           <span className="clarity-lens" style={{ left: `${clarity}%` }} />

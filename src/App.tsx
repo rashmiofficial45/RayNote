@@ -25,6 +25,7 @@ import { TrashDialog } from "./components/TrashDialog";
 import { runEditorCommand } from "./editor/shortcutsExtension";
 import { executeContextMenuAction, resolveContextMenuState } from "./editor/contextMenuUtils";
 import { togglePreference } from "./lib/preferenceCommands";
+import { performHaptic } from "./lib/haptics";
 import { CommandPalette, type PaletteView } from "./components/CommandPalette";
 import { NoteEditor } from "./components/NoteEditor";
 import { Toast, ToastData } from "./components/Toast";
@@ -1772,6 +1773,7 @@ function App() {
     async (id: string) => {
       try {
         const isPinned = await togglePin(id);
+        void performHaptic("levelChange");
         setActiveNoteSummary((prev) => (prev && prev.id === id ? { ...prev, is_pinned: isPinned } : prev));
         const freshRecents = await getRecentNotes(30);
         setRecentNotes(freshRecents);

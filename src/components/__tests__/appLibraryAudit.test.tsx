@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import App from '../../App';
 import * as db from '../../lib/db';
+import * as haptics from '../../lib/haptics';
 import { noteCache } from '../../lib/noteCache';
 import { titleStore } from '../../lib/titleStore';
 const state = vi.hoisted(() => ({ palette: null as any, editor: null as any }));
@@ -41,6 +42,20 @@ describe('App library and selection regressions', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('.note-empty-create')!.click());
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(state.editor.hasNotes).toBe(false);
+  });
+
+  it('confirms a pin change only after the database accepts it', async () => {
+    const feedback = vi.spyOn(haptics, 'performHaptic').mockResolvedValue();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(db, 'togglePin').mockRejectedValueOnce(new Error('Write failed')).mockResolvedValue(true);
+    vi.mocked(db.getRecentNotes).mockResolvedValue([summary('alpha')]);
+    vi.spyOn(db, 'getNote').mockResolvedValue({ ...summary('alpha'), content: 'sample' });
+    await act(async () => root.render(<App />));
+    await act(async () => host.querySelector('button')!.click());
+    await act(async () => state.palette.onTogglePin('alpha'));
+    expect(feedback).not.toHaveBeenCalled();
+    await act(async () => state.palette.onTogglePin('alpha'));
+    expect(feedback).toHaveBeenCalledExactlyOnceWith('levelChange');
   });
 
   it('opens a new note once even when the recents refresh fails', async () => {

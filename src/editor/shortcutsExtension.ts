@@ -12,6 +12,7 @@ import {
   findBlockAtPos,
 } from "../extensions/BlockSelection";
 import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
+import { toggleTaskAt } from "./taskCompletion";
 import { isDisplayBlock } from "./horizontalRuleExtension";
 import { isHyperActive, matchesEvent } from "../lib/settingsSync";
 import { getStoredCommandsConfig, DEFAULT_COMMANDS } from "../lib/commandsConfig";
@@ -28,19 +29,12 @@ function toggleTaskOrExitCode(editor: Editor) {
     return editor.commands.exitCode();
   }
   if (editor.isActive("taskItem")) {
-    const { state, dispatch } = editor.view;
+    const { state } = editor.view;
     const { $from } = state.selection;
     for (let d = $from.depth; d > 0; d--) {
       const node = $from.node(d);
       if (node.type.name === "taskItem") {
-        const pos = $from.before(d);
-        dispatch(
-          state.tr.setNodeMarkup(pos, undefined, {
-            ...node.attrs,
-            checked: !node.attrs.checked,
-          })
-        );
-        return true;
+        return toggleTaskAt(editor.view, $from.before(d));
       }
     }
   }
