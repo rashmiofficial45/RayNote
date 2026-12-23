@@ -20,6 +20,22 @@ describe('SmartSearch library refresh regressions', () => {
     vi.spyOn(db, 'searchDocuments').mockResolvedValue([]);
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+  it('focuses immediately and keeps the selected note when a pending refresh changes the order', async () => {
+    let finish!: (rows: db.SearchResult[]) => void;
+    vi.mocked(db.getRecentSearchResults).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const notes = [summary, { ...summary, id: 'two', title: 'Second' }, { ...summary, id: 'three', title: 'Third' }];
+    const select = vi.fn();
+    await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={notes} />));
+    const input = host.querySelector('input')!;
+    expect(document.activeElement).toBe(input);
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    await act(async () => finish([notes[0], notes[2], notes[1]].map(n => ({
+      ...n, snippet: '', score: 1, match_type: 'recent',
+    }))));
+    expect(host.querySelector('[aria-selected=true]')?.textContent).toBe('Second');
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(select).toHaveBeenCalledWith('two', expect.objectContaining({ title: 'Second' }));
+  });
   it('preserves typed query when autosave refreshes note summaries', async () => {
     await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={() => {}} notes={[summary]} />));
     const input = host.querySelector('input')!;

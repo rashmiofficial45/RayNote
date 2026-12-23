@@ -28,6 +28,15 @@ export function revealMenuItem(
     return;
   }
 
+  const motion: Movement = { item, offset: 0, velocity: 0, scrollVelocity: 0, frame: 0, stop };
+  movements.set(list, motion);
+  // Newly mounted pickers already start at their first row. Avoid forcing
+  // layout of the entire list before the first paint.
+  if (!previous && edge === "first") {
+    list.scrollTop = 0;
+    return;
+  }
+
   const row = item.getBoundingClientRect();
   const top = list.getBoundingClientRect().top + list.clientTop;
   const bottom = top + list.clientHeight;
@@ -40,8 +49,6 @@ export function revealMenuItem(
     else if (row.bottom > bottom) target += row.bottom - bottom + inset;
   }
 
-  const motion: Movement = { item, offset: 0, velocity: 0, scrollVelocity: 0, frame: 0, stop };
-  movements.set(list, motion);
   const distance = previous && list.contains(previous.item)
     ? previous.item.getBoundingClientRect().top - row.top : 0;
   if (!previous || edge === "pointer" || edge === "hover" || !row.height ||

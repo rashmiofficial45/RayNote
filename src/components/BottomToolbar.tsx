@@ -162,8 +162,6 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
           isTaskList: false,
           isBlockquote: false,
           isCodeBlock: false,
-          canUndo: false,
-          canRedo: false,
         };
       }
       const highlight = ed.getAttributes("highlight");
@@ -185,8 +183,6 @@ export function BottomToolbar({ editor }: BottomToolbarProps) {
         isTaskList: ed.isActive("taskList"),
         isBlockquote: ed.isActive("blockquote"),
         isCodeBlock: ed.isActive("codeBlock"),
-        canUndo: ed.can().undo(),
-        canRedo: ed.can().redo(),
       };
     },
   });

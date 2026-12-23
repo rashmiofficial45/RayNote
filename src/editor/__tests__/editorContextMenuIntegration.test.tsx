@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Editor } from "../Editor";
+import { scrollBlockBy } from "../../extensions/useAutoScroll";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
@@ -113,6 +114,20 @@ describe("Editor pointer interactions", () => {
 
       const addListener = vi.spyOn(container, "addEventListener");
       const removeListener = vi.spyOn(container, "removeEventListener");
+      document.body.classList.add("is-block-dragging");
+      try {
+        scroll(200);
+        expect(removeListener).not.toHaveBeenCalledWith("wheel", expect.any(Function));
+        expect(wheel(12)).toBe(true);
+        expect(wheel(-12)).toBe(true);
+        scrollBlockBy(container, 14);
+      } finally {
+        document.body.classList.remove("is-block-dragging");
+      }
+      // WebKit can dispatch the final auto-scroll after the pointer was released.
+      container.dispatchEvent(new Event("scroll"));
+      expect(removeListener).not.toHaveBeenCalledWith("wheel", expect.any(Function));
+      expect(wheel(-12)).toBe(true);
       scroll(400);
       expect(removeListener).toHaveBeenCalledWith("wheel", expect.any(Function));
       expect(wheel(12)).toBe(true);

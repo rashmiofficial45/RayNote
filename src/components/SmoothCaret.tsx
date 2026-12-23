@@ -10,34 +10,6 @@ interface SmoothCaretProps {
   isFindOpen?: boolean;
 }
 
-/**
- * Calculates consistent cursor height based strictly on the block format,
- * identical to professional note apps (Apple Notes, Bear, VS Code).
- * It will NEVER jump between 18px and 26px on empty lines or spaces.
- */
-function getFormatCursorHeight(state: any): number {
-  if (!state || !state.selection) return 20;
-  const { $from } = state.selection;
-
-  for (let d = $from.depth; d > 0; d--) {
-    const node = $from.node(d);
-    const typeName = node.type.name;
-
-    if (typeName === "heading") {
-      const level = node.attrs.level || 1;
-      if (level === 1) return 30; // Heading 1: 30px
-      if (level === 2) return 25; // Heading 2: 25px
-      if (level === 3) return 22; // Heading 3: 22px
-    }
-    if (typeName === "codeBlock") {
-      return 18; // Code block: 18px
-    }
-  }
-
-  // Consistent 20px height across normal paragraphs, checklists, bullet lists, blockquotes
-  return 20;
-}
-
 export interface CaretCoords {
   left: number;
   top: number;
@@ -64,9 +36,36 @@ export function getSelectionCaretCoords(view: Editor["view"], from: number, side
   return view.coordsAtPos(from, side);
 }
 
+/** Match WebKit's text selection box, even when the editor uses CSS zoom.
+ * Snap the edges in screen space before converting to the layer's units. */
+export function measureCaretBox(
+  coords: CaretCoords,
+  origin: Pick<DOMRect, "left" | "top">,
+  zoom: number,
+  scale: number,
+) {
+  const snap = (value: number) => Math.round(value * scale) / scale;
+  const top = snap(coords.top);
+  const height = snap(coords.bottom) - top;
+  const width = Math.max(1, snap(height / 12));
+  return {
+    x: (snap(coords.left - width / 2) - origin.left) / zoom,
+    y: (top - origin.top) / zoom,
+    height: height / zoom,
+    width: width / zoom,
+  };
+}
+
+function canDrawCaret(editor: Editor) {
+  if (editor.isDestroyed || document.hidden || !editor.view.hasFocus() || editor.view.editable === false) return false;
+  const { state } = editor;
+  return state.selection instanceof TextSelection && state.selection.empty &&
+    !blockSelectionPluginKey.getState(state)?.selectedPositions.length;
+}
+
 export function isInvalidCoords(coords: CaretCoords | null | undefined): boolean {
   if (!coords) return true;
-  return coords.left === 0 && coords.top === 0 && coords.bottom === 0;
+  return coords.bottom <= coords.top || !Number.isFinite(coords.left + coords.top + coords.bottom);
 }
 
 export class SmoothCaretRetryController {
@@ -105,7 +104,6 @@ export function SmoothCaret({
   const isMouseDownRef = useRef(false);
   const retryControllerRef = useRef(new SmoothCaretRetryController());
   const rafIdRef = useRef<number | null>(null);
-  const isDirtyRef = useRef(false);
   const pendingImmediateRef = useRef(false);
 
   const [isEnabled, setIsEnabled] = useState(() => {
@@ -132,33 +130,32 @@ export function SmoothCaret({
     };
   }, []);
 
+  const hideCaret = useCallback(() => {
+    if (blinkTimeoutRef.current !== null) {
+      clearTimeout(blinkTimeoutRef.current);
+      blinkTimeoutRef.current = null;
+    }
+    const caret = caretRef.current;
+    if (caret) {
+      caret.style.opacity = "0";
+      caret.classList.remove("is-blinking", "is-smooth");
+    }
+    lastPosRef.current = null;
+    isMouseDownRef.current = false;
+  }, []);
+
   /**
    * Executes layout reads (coordsAtPos, getBoundingClientRect) strictly inside
    * a single requestAnimationFrame after ProseMirror has completed its DOM update.
    */
   const renderCaretFrame = useCallback(() => {
     rafIdRef.current = null;
-    if (!editor || !caretRef.current || !editor.view) return;
-
     const caret = caretRef.current;
-    const { state, view } = editor;
-
-    // Check visibility states
-    const blockState = blockSelectionPluginKey.getState(state);
-    const hasBlockSelection = Boolean(blockState && blockState.selectedPositions.length > 0);
-    if (!isEnabled || !view.hasFocus() || !state.selection.empty || !(state.selection instanceof TextSelection) || hasBlockSelection || document.hidden) {
-      if (caret.style.opacity !== "0") {
-        caret.style.opacity = "0";
-      }
-      if (caret.classList.contains("is-blinking")) {
-        caret.classList.remove("is-blinking");
-      }
-      if (caret.classList.contains("is-smooth")) {
-        caret.classList.remove("is-smooth");
-      }
-      isDirtyRef.current = false;
+    if (!editor || !caret || !isEnabled || !canDrawCaret(editor)) {
+      hideCaret();
       return;
     }
+    const { state, view } = editor;
 
     try {
       const from = state.selection.from;
@@ -170,6 +167,7 @@ export function SmoothCaret({
       // In WebKit, if DOM isn't laid out yet upon mounting, coords may be all zeros.
       // Cap retries to 3 frames (~25ms) to prevent infinite 100% CPU spinning.
       if (isInvalidCoords(coords)) {
+        hideCaret();
         retryControllerRef.current.handleCoords(coords, () => {
           if (rafIdRef.current === null) {
             rafIdRef.current = requestAnimationFrame(renderCaretFrame);
@@ -179,85 +177,50 @@ export function SmoothCaret({
       }
       retryControllerRef.current.reset();
 
-      const parentRect = parent.getBoundingClientRect();
-      const zoom = zoomLevel || 1;
-
-      // Sub-pixel precision coordinates relative to the zoomed parent container
-      const rawX = (coords.left - parentRect.left) / zoom;
-      // Snap to Retina half-pixel grid to prevent sub-pixel jitter
-      const x = Math.round(rawX * 2) / 2;
-
-      // Format-based deterministic height (Apple Notes / Bear / VS Code)
-      const targetHeight = getFormatCursorHeight(state);
-
-      // Invariant center-line Y position
-      const centerY = (coords.top + coords.bottom) / 2;
-      const rawY = (centerY - parentRect.top) / zoom - targetHeight / 2;
-      const y = Math.round(rawY * 2) / 2;
-
+      const box = measureCaretBox(coords, parent.getBoundingClientRect(), zoomLevel || 1, window.devicePixelRatio || 1);
       const prev = lastPosRef.current;
-      const isMouse = isMouseDownRef.current;
-      const immediate = pendingImmediateRef.current;
+      // Retarget the transition from the current rendered position while typing.
+      // A wrap, paragraph break or click must never glide across intervening text.
+      const glide = prev && !pendingImmediateRef.current && !isMouseDownRef.current &&
+        !view.composing && Math.abs(box.y - prev.y) < 1 &&
+        Math.abs(box.height - prev.height) < 1 && Math.abs(box.x - prev.x) <= box.height * 2;
       pendingImmediateRef.current = false;
-
-      // Snap instantly if jump is large (mouse click, note switch, distant line or page leap)
-      const isFarJump = prev
-        ? Math.abs(x - prev.x) > 200 || Math.abs(y - prev.y) > 40
-        : false;
-
-      if (immediate || isMouse || isFarJump || !prev) {
-        // Instant snap without flight animation
-        caret.classList.remove("is-smooth");
-        caret.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-        caret.style.height = `${targetHeight}px`;
-        isMouseDownRef.current = false;
-      } else {
-        // VS Code smooth gliding animation: character-by-character fluid motion
-        caret.classList.add("is-smooth");
-        caret.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-        caret.style.height = `${targetHeight}px`;
-      }
-
-      lastPosRef.current = { x, y, height: targetHeight };
-      isDirtyRef.current = false;
-
-      // Keep caret 100% solidly visible while actively typing
+      isMouseDownRef.current = false;
+      lastPosRef.current = box;
+      caret.classList.toggle("is-smooth", Boolean(glide));
+      caret.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
+      caret.style.height = `${box.height}px`;
+      caret.style.width = `${box.width}px`;
       caret.style.opacity = "1";
       caret.classList.remove("is-blinking");
 
-      // After 500ms of inactivity, resume gentle breathing pulse
-      if (blinkTimeoutRef.current) {
-        clearTimeout(blinkTimeoutRef.current);
-      }
+      if (blinkTimeoutRef.current !== null) clearTimeout(blinkTimeoutRef.current);
       blinkTimeoutRef.current = setTimeout(() => {
-        if (view.hasFocus() && editor.state.selection.empty && !document.hidden) {
-          caret.classList.add("is-blinking");
-        }
+        blinkTimeoutRef.current = null;
+        if (canDrawCaret(editor)) caret.classList.add("is-blinking");
       }, 500);
-
     } catch {
-      // Coords might be unavailable during rapid unmounts
+      // A node view may disappear between the transaction and this frame.
+      hideCaret();
     }
-  }, [editor, zoomLevel, isEnabled]);
+  }, [editor, zoomLevel, isEnabled, hideCaret]);
 
   /**
    * Schedules a single rAF pass without reading layout inside transaction handlers.
    */
   const scheduleCaretUpdate = useCallback((immediate = false) => {
-    isDirtyRef.current = true;
+    if (!isEnabled || !editor || !caretRef.current) return;
     if (immediate) {
       pendingImmediateRef.current = true;
     }
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(renderCaretFrame);
     }
-  }, [renderCaretFrame]);
+  }, [editor, isEnabled, renderCaretFrame]);
 
   useEffect(() => {
     if (!editor || !isEnabled) {
-      if (caretRef.current) {
-        caretRef.current.style.opacity = "0";
-      }
+      hideCaret();
       return;
     }
 
@@ -307,32 +270,11 @@ export function SmoothCaret({
     };
 
     const handleBlur = () => {
-      if (caretRef.current) {
-        caretRef.current.style.opacity = "0";
-        caretRef.current.classList.remove("is-blinking");
-      }
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
-      isDirtyRef.current = false;
-    };
-
-    // Cancellation and restart handlers on visibilitychange and panel-will-hide
-    const handleCancelOnHide = () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      if (blinkTimeoutRef.current) {
-        clearTimeout(blinkTimeoutRef.current);
-        blinkTimeoutRef.current = null;
-      }
-      if (caretRef.current) {
-        caretRef.current.style.opacity = "0";
-        caretRef.current.classList.remove("is-blinking");
-      }
-      isDirtyRef.current = false;
+      hideCaret();
     };
 
     const handleRestartOnShow = () => {
@@ -343,7 +285,7 @@ export function SmoothCaret({
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        handleCancelOnHide();
+        handleBlur();
       } else {
         handleRestartOnShow();
       }
@@ -354,8 +296,9 @@ export function SmoothCaret({
     editor.on("focus", handleFocus);
     editor.on("blur", handleBlur);
     window.addEventListener("blur", handleBlur);
+    window.addEventListener("focus", handleRestartOnShow);
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("panel-will-hide" as any, handleCancelOnHide);
+    window.addEventListener("panel-will-hide" as any, handleBlur);
     window.addEventListener("panel-did-show" as any, handleRestartOnShow);
     window.addEventListener("resize", handleFocus);
 
@@ -381,20 +324,15 @@ export function SmoothCaret({
       editor.off("focus", handleFocus);
       editor.off("blur", handleBlur);
       window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("focus", handleRestartOnShow);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("panel-will-hide" as any, handleCancelOnHide);
+      window.removeEventListener("panel-will-hide" as any, handleBlur);
       window.removeEventListener("panel-did-show" as any, handleRestartOnShow);
       window.removeEventListener("resize", handleFocus);
 
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      if (blinkTimeoutRef.current) {
-        clearTimeout(blinkTimeoutRef.current);
-      }
+      handleBlur();
     };
-  }, [editor, scheduleCaretUpdate, isEnabled]);
+  }, [editor, scheduleCaretUpdate, isEnabled, hideCaret]);
 
   // Update on zoom change
   useEffect(() => {
@@ -409,22 +347,21 @@ export function SmoothCaret({
 
   // Re-measure caret directly on font-family or font-size change
   useEffect(() => {
+    let disposed = false;
     const handleFontChange = () => {
+      if (disposed) return;
       lastPosRef.current = null;
       scheduleCaretUpdate(true);
     };
 
     window.addEventListener("notefast_font_changed", handleFontChange);
-    if (typeof document !== "undefined" && (document as any).fonts) {
-      (document as any).fonts.ready?.then(handleFontChange).catch(() => {});
-      (document as any).fonts.addEventListener?.("loadingdone", handleFontChange);
-    }
+    document.fonts?.ready?.then(handleFontChange).catch(() => {});
+    document.fonts?.addEventListener?.("loadingdone", handleFontChange);
 
     return () => {
+      disposed = true;
       window.removeEventListener("notefast_font_changed", handleFontChange);
-      if (typeof document !== "undefined" && (document as any).fonts) {
-        (document as any).fonts.removeEventListener?.("loadingdone", handleFontChange);
-      }
+      document.fonts?.removeEventListener?.("loadingdone", handleFontChange);
     };
   }, [scheduleCaretUpdate]);
 

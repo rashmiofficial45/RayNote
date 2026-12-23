@@ -1,7 +1,8 @@
-import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
+import { nextMenuIndex } from "../lib/menuNavigation";
+import { usePickerSelection } from "./usePickerSelection";
 import { togglePreference } from "../lib/preferenceCommands";
 import { safeLocalStorageGetItem } from "../lib/storage";
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, useCallback, useDeferredValue, lazy, Suspense } from "react";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from "../editor/textHighlight";
 import { NoteSummary, hideWindow, quitApp, openSettingsWindow } from "../lib/db";
 
@@ -161,7 +162,6 @@ export function CommandPalette({
   const [search, setSearch] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [view, setView] = useState<PaletteView>(initialView);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   // Live settings state for immediate badge/toggle feedback
   const [currentTheme, setCurrentTheme] = useState<ThemeMode>(getStoredThemeMode);
@@ -176,14 +176,8 @@ export function CommandPalette({
   const [aliases, setAliases] = useState<Record<string, string>>(getStoredAliases);
   const [commandsConfig, setCommandsConfig] = useState<CommandRow[]>(getStoredCommandsConfig);
 
-  // Sync settings when palette opens or when settings broadcast events fire
-  useEffect(() => {
-    if (isOpen) {
-      setAliases(getStoredAliases());
-      setCommandsConfig(getStoredCommandsConfig());
-    }
-  }, [isOpen]);
-
+  // Each opening mounts a new palette. The lazy initializers above already
+  // read current settings. Only later broadcasts need to update them.
   useEffect(() => {
     return listenToSettingsSync({
       onAliasesConfigChange: (newAliases) => {
@@ -360,7 +354,7 @@ export function CommandPalette({
     {
       id: "sub-appearance-picker",
       category: "Appearance",
-      label: "Appearance Mode (Dark / Light / System)",
+      label: "Appearance Mode",
       badge: "Submenu",
       icon: <Sun size={14} className="text-amber-400" />,
       keywords: ["appearance", "theme", "dark", "light", "system", "mode", "color", "choose", "select", "options", "submenu"],
@@ -862,37 +856,14 @@ export function CommandPalette({
     });
   };
 
-  const rawFilteredActions = filterList(actions);
-  const filteredActions = useMemo(() => {
-    const q = search.toLowerCase().trim();
-    if (!q) return rawFilteredActions;
-
-    // Separate into:
-    // 1. Exact alias matches (e.g. typing "fo" matches command with alias "fo")
-    // 2. Prefix alias matches (e.g. typing "f" matches command with alias "fo")
-    // 3. Other command matches (by label, category, keyword, etc.)
-    const exactAliasActions: ActionItem[] = [];
-    const prefixAliasActions: ActionItem[] = [];
-    const otherCommandActions: ActionItem[] = [];
-
-    for (const action of rawFilteredActions) {
-      const alias = (aliases[action.id] || "").toLowerCase();
-      if (alias && alias === q) {
-        exactAliasActions.push(action);
-      } else if (alias && alias.startsWith(q)) {
-        prefixAliasActions.push(action);
-      } else {
-        otherCommandActions.push(action);
-      }
-    }
-
-    // Commands matching aliases are prioritized at the top
-    if (exactAliasActions.length > 0 || prefixAliasActions.length > 0) {
-      return [...exactAliasActions, ...prefixAliasActions, ...otherCommandActions];
-    }
-
-    return otherCommandActions;
-  }, [search, rawFilteredActions, aliases]);
+  // filterList already puts exact and prefix aliases first.
+  const filteredActions = view === "actions" || view === "settings" ? filterList(actions) : [];
+  // The panel fits at most ten rows. Give the input and first viewport
+  // priority over mounting offscreen icons and shortcuts. Keyboard actions
+  // always use the full set, including an immediate ArrowUp to the last row.
+  const readyForOffscreenRows = useDeferredValue(true, false);
+  const actionRows = readyForOffscreenRows || search || selectedIndex !== 0
+    ? filteredActions : filteredActions.slice(0, 12);
   const highlightAction = (category: string, label: string, options: Parameters<NonNullable<typeof onHighlight>>[0]): ActionItem => ({
     id: `highlight-${category}-${label}`,
     category,
@@ -910,10 +881,10 @@ export function CommandPalette({
     highlightAction("Highlight", "Clear highlight", null),
   ]) : [];
 
-  const filteredAppearance = filterList(appearanceSubActions);
-  const filteredAccents = filterList(accentSubActions);
-  const filteredFonts = filterList(fontSubActions);
-  const filteredZoom = filterList(zoomSubActions);
+  const filteredAppearance = view === "sub_appearance" ? filterList(appearanceSubActions) : [];
+  const filteredAccents = view === "sub_accents" ? filterList(accentSubActions) : [];
+  const filteredFonts = view === "sub_fonts" ? filterList(fontSubActions) : [];
+  const filteredZoom = view === "sub_zoom" ? filterList(zoomSubActions) : [];
 
   const getActiveItems = () => {
     switch (view) {
@@ -933,8 +904,7 @@ export function CommandPalette({
     }
   };
 
-  const listRef = useRef<HTMLDivElement>(null);
-  const selectionFromPointer = useRef(false);
+  const { listRef, inputRef, selectionFromPointer } = usePickerSelection(isOpen, selectedIndex, search, view);
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const handleItemMouseMove = useCallback((idx: number, e: React.MouseEvent) => {
@@ -971,25 +941,12 @@ export function CommandPalette({
       setSearch("");
       setSelectedIndex(0);
       setView(initialView);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-      });
     }
   }, [isOpen, initialView]);
 
   useEffect(() => {
     setSelectedIndex(0);
   }, [search, view]);
-
-  // Preserve the scroll position on hover unless the selected row is clipped.
-  useLayoutEffect(() => {
-    const fromPointer = selectionFromPointer.current;
-    selectionFromPointer.current = false;
-    const list = listRef.current;
-    if (!list) return;
-    const selectedEl = list.querySelector<HTMLElement>(".is-selected");
-    revealMenuItem(list, selectedEl, 6, fromPointer ? "pointer" : selectedIndex === 0 ? "first" : undefined);
-  }, [isOpen, search, selectedIndex, view]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -1082,7 +1039,7 @@ export function CommandPalette({
               <ChevronLeft size={16} />
             </button>
           ) : (
-            <Search size={14} className="text-[var(--text-muted)] flex-shrink-0" />
+            <Search size={15} className="smart-search-icon" />
           )}
 
           <input
@@ -1093,18 +1050,17 @@ export function CommandPalette({
               view === "actions"
                 ? "Search commands & settings…"
                 : view === "sub_appearance"
-                  ? "Choose appearance (Dark, Light, System)…"
+                  ? "Choose appearance…"
                   : view === "sub_accents"
                     ? "Search accent themes…"
                     : view === "sub_fonts"
                       ? "Search typography…"
                       : view === "sub_highlight"
-                        ? "Search highlight colors and patterns…"
+                        ? "Search highlight colors…"
                         : "Search zoom levels…"
             }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            autoFocus
           />
 
           {isSubView ? (
@@ -1116,7 +1072,7 @@ export function CommandPalette({
                 setSearch("");
               }}
             >
-              ← Back to Actions
+              Back
             </button>
           ) : (
             <button
@@ -1126,9 +1082,9 @@ export function CommandPalette({
                 onClose();
                 onOpenSmartSearch?.();
               }}
-              title="Search and navigate notes"
+              title={`Search and navigate notes (${browseHotkey})`}
             >
-              Notes ({browseHotkey})
+              Notes<span className="command-view-hotkey">&nbsp;({browseHotkey})</span>
             </button>
           )}
         </div>
@@ -1137,7 +1093,7 @@ export function CommandPalette({
         <div className="command-list" ref={listRef}>
           {/* Actions & Settings View */}
           {view === "actions" &&
-            filteredActions.map((item, idx) => {
+            actionRows.map((item, idx) => {
               // Group divider header when category changes
               const prevItem = filteredActions[idx - 1];
               const showCategoryHeader = !prevItem || prevItem.category !== item.category;
@@ -1152,15 +1108,16 @@ export function CommandPalette({
                   )}
                   <button
                     className={`command-item ${idx === selectedIndex ? "is-selected" : ""}`}
+                    title={itemAlias ? `${item.label} · Alias: ${itemAlias}` : item.label}
                     onClick={() => {
                       if (!item.disabled) item.action();
                     }}
                     onMouseMove={(e) => handleItemMouseMove(idx, e)}
-                    style={item.disabled ? { opacity: 0.35, cursor: "default" } : undefined}
+                    aria-disabled={item.disabled || undefined}
                   >
                     <div className="command-item-icon">{item.icon}</div>
                     <div className="command-item-text flex items-center min-w-0 flex-1 gap-2">
-                      <span className={`command-item-label truncate ${item.disabled ? "disabled" : ""}`}>
+                      <span className="command-item-label truncate">
                         {item.label}
                       </span>
                       {item.subtitle && (
@@ -1171,7 +1128,7 @@ export function CommandPalette({
                     </div>
                     {(itemAlias || item.badge || item.shortcut) && (
                       <div className="command-item-meta">
-                        {itemAlias && (
+                        {itemAlias && itemAlias.toLowerCase() !== item.badge?.toLowerCase() && (
                           <span className="command-alias-badge" title={`Alias: ${itemAlias}`}>
                             {itemAlias}
                           </span>
@@ -1228,10 +1185,12 @@ export function CommandPalette({
           ))}
 
           {currentItems.length === 0 && (
-            <div style={{ padding: "24px 16px", textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
-              {view === "actions"
-                ? `No matching commands for "${search}"`
-                : "No matching options"}
+            <div className="smart-search-empty" role="status">
+              <span className="smart-search-empty-title">
+                {view === "actions"
+                  ? `No matching commands for "${search}"`
+                  : "No matching options"}
+              </span>
             </div>
           )}
         </div>

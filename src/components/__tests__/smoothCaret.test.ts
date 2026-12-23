@@ -2,8 +2,31 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   SmoothCaretRetryController,
   isInvalidCoords,
+  measureCaretBox,
   type CaretCoords,
 } from '../SmoothCaret';
+
+describe('Smooth caret geometry', () => {
+  it.each([[0.6, 1], [1.2, 2], [2, 2]])('aligns to the text at zoom %s and pixel scale %s', (zoom, scale) => {
+    const origin = { left: 3.125, top: -39.65 };
+    const coords = { left: 52.35, top: 68.72, bottom: 68.72 + 21.22 * zoom };
+    const box = measureCaretBox(coords, origin, zoom, scale);
+    const left = origin.left + box.x * zoom;
+    const top = origin.top + box.y * zoom;
+    const bottom = top + box.height * zoom;
+    for (const edge of [left, left + box.width * zoom, top, bottom]) {
+      expect(edge * scale).toBeCloseTo(Math.round(edge * scale));
+    }
+    expect(Math.abs(left + box.width * zoom / 2 - coords.left)).toBeLessThanOrEqual(0.5 / scale);
+    expect(Math.abs(top - coords.top)).toBeLessThanOrEqual(0.5 / scale);
+    expect(Math.abs(bottom - coords.bottom)).toBeLessThanOrEqual(0.5 / scale);
+  });
+
+  it('rejects unmeasurable lines away from the origin', () => {
+    expect(isInvalidCoords({ left: 25, top: 60, bottom: 60 })).toBe(true);
+    expect(isInvalidCoords({ left: NaN, top: 60, bottom: 80 })).toBe(true);
+  });
+});
 
 describe('SmoothCaret Retry Limit & Infinite RAF Loop Regression Tests', () => {
   it('1. Caret coordinates are valid immediately -> processed without scheduling retries', () => {

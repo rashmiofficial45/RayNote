@@ -95,7 +95,7 @@ describe("Software Updates", () => {
     await renderStatus({ ...transfer, downloaded: 9900000, percent: 64 });
     expect(host.querySelector(".settings-transfer-value")?.textContent).toBe("64%");
     expect(host.textContent).toContain("9.9 MB of 15.5 MB");
-    expect(host.querySelector<HTMLElement>(".settings-update-track div")?.style.width).toBe("64%");
+    expect(host.querySelector<HTMLElement>(".settings-update-track div")?.style.transform).toBe("translateX(-36%)");
     await renderStatus({ kind: "verifying", version: transfer.version });
     expect(host.querySelector(".settings-transfer-value")?.textContent).toBe("100%");
     await renderStatus({ kind: "failed", message: "Try again" });

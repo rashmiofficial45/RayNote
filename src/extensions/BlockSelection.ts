@@ -32,7 +32,13 @@ export function getLastDragEndTime(): number {
   return lastDragEndTime;
 }
 
+export function isBlockGestureActive(): boolean {
+  return document.body.classList.contains("is-block-dragging") ||
+    document.querySelector("[data-block-reordering]") !== null;
+}
+
 const blockCache = new WeakMap<ProseMirrorNode, BlockInfo[]>();
+const blockIndices = new WeakMap<ProseMirrorNode, Map<number, number>>();
 
 /**
  * Cached block structure traversal by document node reference identity.
@@ -639,6 +645,7 @@ export const BlockSelection = Extension.create({
 
   addProseMirrorPlugins() {
     const editor = this.editor;
+    let modifierAtMouseDown: boolean | undefined;
 
     return [
       new Plugin<BlockSelectionState>({
@@ -653,10 +660,18 @@ export const BlockSelection = Extension.create({
             };
           },
 
-          apply(tr, prev): BlockSelectionState {
+          apply(tr, prev, oldState): BlockSelectionState {
             const meta = tr.getMeta(blockSelectionPluginKey);
             if (meta !== undefined) {
               return meta;
+            }
+
+            // A new text range owns copy, cut and formatting, even if a drag
+            // ended outside the editor and no click arrived to clear blocks.
+            if (prev.selectedPositions.length && tr.selectionSet &&
+                tr.selection instanceof TextSelection && !tr.selection.empty &&
+                !tr.selection.eq(oldState.selection)) {
+              return { anchor: null, head: null, selectedPositions: [] };
             }
 
             // If document changed, map selected positions
@@ -692,18 +707,21 @@ export const BlockSelection = Extension.create({
 
             const doc = state.doc;
             const allBlocks = getCachedAllBlocks(doc);
-            const blockIndexMap = new Map<number, number>();
-            allBlocks.forEach((b, idx) => blockIndexMap.set(b.pos, idx));
+            // Selection-only transactions share the same immutable document.
+            let blockIndexMap = blockIndices.get(doc);
+            if (!blockIndexMap) {
+              blockIndexMap = new Map(allBlocks.map((b, idx) => [b.pos, idx]));
+              blockIndices.set(doc, blockIndexMap);
+            }
 
             const selectedSet = new Set(pluginState.selectedPositions);
             const decorations: Decoration[] = [];
 
             for (let i = 0; i < pluginState.selectedPositions.length; i++) {
               const pos = pluginState.selectedPositions[i];
-              const node = doc.nodeAt(pos);
-              if (!node) continue;
-
               const idx = blockIndexMap.get(pos);
+              const node = idx === undefined ? doc.nodeAt(pos) : allBlocks[idx].node;
+              if (!node) continue;
               let hasPrev = false;
               let hasNext = false;
 
@@ -738,7 +756,28 @@ export const BlockSelection = Extension.create({
           },
 
           handleDOMEvents: {
+            mousedown(view, event) {
+              if (event.button !== 0) return false;
+              modifierAtMouseDown = event.metaKey || event.ctrlKey;
+              const target = event.target as HTMLElement | null;
+              if (target?.closest("input, label, a[href]")) return false;
+
+              const hasBlocks = !!blockSelectionPluginKey.getState(view.state)?.selectedPositions.length;
+              // Keep native node/text selection from starting a second selection
+              // during an intentional block toggle or block range extension.
+              if (modifierAtMouseDown || (event.shiftKey && hasBlocks)) {
+                event.preventDefault();
+                return true;
+              }
+              if (hasBlocks) editor.commands.clearBlockSelection();
+              return false;
+            },
+
             click(view, event) {
+              // WebKit reports the modifiers held at mouseup. Pressing Command
+              // to copy just before releasing a text drag isn't a Command-click.
+              const toggleBlock = (event.metaKey || event.ctrlKey) && modifierAtMouseDown !== false;
+              modifierAtMouseDown = undefined;
               const target = event.target as HTMLElement | null;
               if (!target) return false;
 
@@ -762,8 +801,8 @@ export const BlockSelection = Extension.create({
                 return pos === undefined ? null : findBlockAtPos(view.state.doc, pos);
               };
 
-              // Shift+Click: extend block selection
-              if (event.shiftKey) {
+              // Shift-click extends text unless the user already selected blocks.
+              if (event.shiftKey && isBlockMode) {
                 const block = getClickedBlock();
                 if (block) {
                   event.preventDefault();
@@ -793,7 +832,7 @@ export const BlockSelection = Extension.create({
               }
 
               // ⌘+Click (or Ctrl+Click): toggle single block selection
-              if (event.metaKey || event.ctrlKey) {
+              if (toggleBlock) {
                 const block = getClickedBlock();
                 if (block) {
                   event.preventDefault();
@@ -809,7 +848,11 @@ export const BlockSelection = Extension.create({
                     head: block.pos,
                     selectedPositions: newPositions,
                   });
+                  if (tr.selection instanceof TextSelection && !tr.selection.empty) {
+                    tr.setSelection(Selection.near(tr.selection.$head));
+                  }
                   view.dispatch(tr);
+                  view.focus();
                   return true;
                 }
               }

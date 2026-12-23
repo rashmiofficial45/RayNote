@@ -97,7 +97,7 @@ import { registerEditorFlushHandler } from "./lib/editorFlush";
 import { registerClearAllNotesHandler } from "./lib/noteDeletion";
 import { noteCache } from "./lib/noteCache";
 import { titleStore } from "./lib/titleStore";
-import { blockSelectionPluginKey } from "./extensions/BlockSelection";
+import { blockSelectionPluginKey, isBlockGestureActive } from "./extensions/BlockSelection";
 import { broadcastSync, listenToSettingsSync, matchesEvent, nativeShortcut, isHyperActive } from "./lib/settingsSync";
 import { getStoredCommandsConfig, getClipboardMenuShortcuts, OPEN_TRASH_HOTKEY, CommandRow } from "./lib/commandsConfig";
 import {
@@ -150,6 +150,16 @@ function App() {
     return [];
   });
   const [activeNoteSummary, setActiveNoteSummary] = useState<NoteSummary | null>(null);
+
+  // A picker still needs the authoritative post-save list. Avoid rerendering
+  // the entire window on its opening frame if this read changed nothing.
+  const refreshPickerNotes = useCallback((fresh: NoteSummary[]) => {
+    setRecentNotes(previous => previous.length === fresh.length && previous.every((old, i) => {
+      const row = fresh[i];
+      return old.id === row.id && old.updated_at === row.updated_at && old.created_at === row.created_at &&
+        old.is_pinned === row.is_pinned && old.title === row.title && old.preview === row.preview;
+    }) ? previous : fresh);
+  }, []);
 
   // Alias for compatibility with components expecting notes list
   const notes = recentNotes;
@@ -1357,13 +1367,13 @@ function App() {
       pendingFlush.then(() => flushSaveQueue()).then(async () => {
         try {
           const freshRecents = await getRecentNotes(30);
-          setRecentNotes(freshRecents);
+          refreshPickerNotes(freshRecents);
         } catch (e) {
           console.error("Failed to refresh recents on command palette open:", e);
         }
       }).catch(console.error);
     },
-    [flushPendingTitle]
+    [flushPendingTitle, refreshPickerNotes]
   );
 
   const handleOpenSmartSearch = useCallback(() => {
@@ -2232,6 +2242,9 @@ function App() {
 
       // Escape: Close overlays in order of hierarchy, or unfocus editor if escLosesFocus enabled
       if (e.key === "Escape") {
+        // The active pointer gesture owns Escape, even when this capture
+        // handler was registered before its cancellation listener.
+        if (isBlockGestureActive()) return;
         if (droppedFilePrompt) {
           setDroppedFilePrompt(null);
           return;
@@ -2560,7 +2573,7 @@ function App() {
       />
 
       <SmartSearch
-        onRefreshRecents={setRecentNotes}
+        onRefreshRecents={refreshPickerNotes}
         isOpen={visiblePanel === "notes"}
         onClose={closeSmartSearch}
         onSelectNote={handleSelectNote}

@@ -2,12 +2,11 @@ import { useEffect, useRef } from "react";
 import type { Editor } from "@tiptap/react";
 import {
   blockSelectionPluginKey,
-  getAllBlocks,
+  getCachedAllBlocks,
   getBlockDom,
   setLastDragEndTime,
-  type BlockInfo,
 } from "./BlockSelection";
-import { calculateAutoScrollSpeed } from "./useAutoScroll";
+import { calculateAutoScrollSpeed, scrollBlockBy } from "./useAutoScroll";
 
 export const HIT_TOLERANCE_PX = 0;
 
@@ -29,36 +28,23 @@ export interface CachedBlockRect {
   contentRects?: ContentRect[];
 }
 
+type MeasuredBlock = CachedBlockRect & { previewRect: ContentRect };
+
 /**
  * Computes the real content rectangles for a block DOM element in container coordinates.
- * - Text blocks (p, h1-h6, blockquote, li): builds a DOM Range over the text content
- *   and uses range.getClientRects() so empty margins around the text are excluded.
- * - Non-text blocks (code block, table, horizontal rule, iframe): uses the element's bounding rect.
+ * Most blocks use the bounds already measured by the drag. For a wrapped
+ * code block or table, use its visible content instead of the outer wrapper.
  */
 export function getBlockContentRects(
   dom: HTMLElement,
   containerRect: DOMRect,
-  scrollTop: number
+  scrollTop: number,
+  blockRect?: DOMRect
 ): ContentRect[] {
-  // Non-text blocks: code blocks, tables, hr, iframe
-  const isNonText =
-    dom.tagName === "PRE" ||
-    dom.classList.contains("code-block-wrapper") ||
-    dom.classList.contains("notefast-code-block") ||
-    dom.classList.contains("notefast-table") ||
-    dom.tagName === "TABLE" ||
-    dom.tagName === "HR" ||
-    dom.tagName === "IFRAME" ||
-    Boolean(dom.querySelector("pre, table, hr, iframe"));
-
-  const targetEl = isNonText
-    ? dom.tagName === "PRE"
-      ? dom
-      : dom.querySelector("pre:not([hidden]), table") || dom
-    : dom;
-
-  // Block-level elements take the full block bounds so touching anywhere selects the block
-  const r = targetEl.getBoundingClientRect();
+  const content = dom.tagName === "DIV" && dom.childElementCount
+    ? dom.querySelector("pre:not([hidden]), table")
+    : null;
+  const r = content?.getBoundingClientRect() ?? blockRect ?? dom.getBoundingClientRect();
   return [
     {
       left: r.left - containerRect.left,
@@ -217,7 +203,9 @@ export function useBlockDrag({
     startDocY: 0,
     currentPointerX: 0,
     currentPointerY: 0,
-    cachedBlocks: [] as CachedBlockRect[],
+    cachedBlocks: new Map<number, MeasuredBlock>(),
+    sourceDoc: null as Editor["state"]["doc"] | null,
+    zoom: 1,
     selectedPositions: [] as number[],
     hasMoved: false,
     isAboveFirstBlock: false,
@@ -234,111 +222,131 @@ export function useBlockDrag({
 
     const scrollContainer = scrollContainerRef.current;
 
-    const refreshCachedBlocks = () => {
-      const state = dragRef.current;
-      if (!state.isDragging || !editor || editor.isDestroyed) return;
-      const view = editor.view;
-      const container = scrollContainerRef.current;
-      if (!container || !view) return;
-
-      const containerRect = container.getBoundingClientRect();
-      const scrollTop = container.scrollTop;
-      const blocks: BlockInfo[] = getAllBlocks(view.state.doc);
-      const cachedBlocks: CachedBlockRect[] = [];
-
-      for (let i = 0; i < blocks.length; i++) {
-        const b = blocks[i];
-        const dom = getBlockDom(view, b.pos);
-        if (dom) {
-          const r = dom.getBoundingClientRect();
-          const contentRects = getBlockContentRects(dom, containerRect, scrollTop);
-          cachedBlocks.push({
-            index: i,
-            pos: b.pos,
-            nodeSize: b.nodeSize,
-            docTop: r.top - containerRect.top + scrollTop,
-            docBottom: r.bottom - containerRect.top + scrollTop,
-            docLeft: r.left - containerRect.left,
-            docRight: r.right - containerRect.left,
-            contentRects,
-          });
+    // Read the search path and only the blocks touched by this gesture.
+    // Positions are relative to the document, so scrolling keeps the cache valid.
+    const measureBlocks = (bounds: DOMRect, scrollTop: number, top: number, bottom: number) => {
+      const { view } = editor;
+      const { doc } = view.state;
+      const blocks = getCachedAllBlocks(doc);
+      const { cachedBlocks, zoom } = dragRef.current;
+      const children = view.dom.children;
+      const flat = children.length === doc.childCount && blocks.length === doc.childCount;
+      const read = (i: number) => {
+        const cached = cachedBlocks.get(i);
+        if (cached) return cached;
+        const block = blocks[i];
+        const child = flat && block.node === doc.child(i) ? children[i] : null;
+        const dom = child instanceof HTMLElement && child.tagName === "P" && block.node.type.name === "paragraph"
+          ? child : getBlockDom(view, block.pos);
+        if (!dom) return null;
+        const rect = dom.getBoundingClientRect();
+        const contentRects = getBlockContentRects(dom, bounds, scrollTop, rect);
+        // List markers sit outside an LI's border box. Include them in both
+        // hit testing and the temporary highlight, just like the final decoration.
+        const item = dom.tagName === "LI" ? dom : dom.closest("li");
+        const list = item?.parentElement;
+        if (list?.matches("ul, ol")) {
+          contentRects[0].left = list.getBoundingClientRect().left - bounds.left;
         }
+        const image = dom.classList.contains("notefast-image-block")
+          ? dom.querySelector(".image-node-box")?.getBoundingClientRect() : null;
+        const measured: MeasuredBlock = {
+          index: i, pos: block.pos, nodeSize: block.nodeSize,
+          docTop: rect.top - bounds.top + scrollTop,
+          docBottom: rect.bottom - bounds.top + scrollTop,
+          docLeft: rect.left - bounds.left,
+          docRight: rect.right - bounds.left,
+          contentRects,
+          previewRect: image ? {
+            top: image.top - bounds.top + scrollTop - 2 * zoom,
+            bottom: image.bottom - bounds.top + scrollTop + 2 * zoom,
+            left: image.left - bounds.left,
+            right: image.right - bounds.left,
+          } : contentRects[0],
+        };
+        cachedBlocks.set(i, measured);
+        return measured;
+      };
+      let low = 0;
+      let high = blocks.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        const row = read(mid);
+        if (!row) { low = 0; break; }
+        if (row.docBottom < top) low = mid + 1;
+        else high = mid;
       }
-      if (cachedBlocks.length > 0) {
-        state.cachedBlocks = cachedBlocks;
+      const rows: MeasuredBlock[] = [];
+      // Keep a neighbor on either side for nearest-line clicks in a gap.
+      for (let i = Math.max(0, low - 1); i < blocks.length; i++) {
+        const row = read(i);
+        if (!row) continue;
+        rows.push(row);
+        if (row.docTop > bottom) break;
       }
+      return rows;
+    };
 
-      // Re-run hit testing with the last pointer position so the selection / drop target updates during scroll
-      if (state.hasMoved && state.cachedBlocks.length > 0) {
-        const currentDocY = state.currentPointerY - containerRect.top + container.scrollTop;
-        const minDocY = Math.min(state.startDocY, currentDocY);
-        const maxDocY = Math.max(state.startDocY, currentDocY);
-
-        const curRelX = state.currentPointerX - containerRect.left;
-        const minDocX = Math.min(state.startRelX, curRelX);
-        const maxDocX = Math.max(state.startRelX, curRelX);
-
-        const hit = getIntersectingBlockIndices(
-          state.cachedBlocks,
-          minDocY,
-          maxDocY,
-          minDocX,
-          maxDocX
-        );
-
-        const newPositions = hit ? hit.selectedIndices.map((idx) => state.cachedBlocks[idx].pos) : [];
-
-        const isDifferent =
-          newPositions.length !== state.selectedPositions.length ||
-          newPositions.some((pos, i) => pos !== state.selectedPositions[i]);
-
-        if (isDifferent) {
-          state.selectedPositions = newPositions;
-          updateSelectedPositionsInView(newPositions);
+    // Keep live highlights outside the editable document. Repeatedly updating
+    // ProseMirror decorations during auto-scroll forces WebKit to reflow text.
+    const marks = new Map<number, HTMLElement>();
+    const clearMarks = () => {
+      for (const element of marks.values()) element.remove();
+      marks.clear();
+    };
+    const previewSelection = (rows: MeasuredBlock[], box: HTMLElement, top: number, bottom: number) => {
+      const inset = 8 * dragRef.current.zoom;
+      const visible = new Set<number>();
+      for (const row of rows) {
+        const rect = row.previewRect;
+        if (rect.bottom < top || rect.top > bottom) continue;
+        visible.add(row.pos);
+        if (marks.has(row.pos)) continue;
+        const mark = document.createElement("div");
+        mark.className = "block-drag-highlight";
+        mark.style.transform = `translate3d(${rect.left - inset}px, ${rect.top}px, 0)`;
+        mark.style.width = `${rect.right - rect.left + 2 * inset}px`;
+        mark.style.height = `${Math.max(1, rect.bottom - rect.top)}px`;
+        box.append(mark);
+        marks.set(row.pos, mark);
+      }
+      for (const [pos, mark] of marks) {
+        if (!visible.has(pos)) {
+          mark.remove();
+          marks.delete(pos);
         }
       }
     };
 
-    const handleScrollDuringDrag = () => {
+    const scheduleDrag = () => {
       const state = dragRef.current;
-      if (!state.isDragging || !editor || editor.isDestroyed || !state.hasMoved) return;
-      const container = scrollContainerRef.current;
-      if (!container) return;
-
-      const containerRect = container.getBoundingClientRect();
-      const currentDocY = state.currentPointerY - containerRect.top + container.scrollTop;
-      const minDocY = Math.min(state.startDocY, currentDocY);
-      const maxDocY = Math.max(state.startDocY, currentDocY);
-
-      const curRelX = state.currentPointerX - containerRect.left;
-      const minDocX = Math.min(state.startRelX, curRelX);
-      const maxDocX = Math.max(state.startRelX, curRelX);
-
-      const hit = getIntersectingBlockIndices(
-        state.cachedBlocks,
-        minDocY,
-        maxDocY,
-        minDocX,
-        maxDocX
-      );
-
-      const newPositions = hit ? hit.selectedIndices.map((idx) => state.cachedBlocks[idx].pos) : [];
-
-      const isDifferent =
-        newPositions.length !== state.selectedPositions.length ||
-        newPositions.some((pos, i) => pos !== state.selectedPositions[i]);
-
-      if (isDifferent) {
-        state.selectedPositions = newPositions;
-        updateSelectedPositionsInView(newPositions);
+      if (state.isDragging && state.hasMoved && state.rafId === null) {
+        state.rafId = requestAnimationFrame(() => {
+          state.rafId = null;
+          updateDrag(true);
+        });
       }
     };
+
+    const onResize = () => {
+      dragRef.current.cachedBlocks.clear();
+      clearMarks();
+      if (dragRef.current.hasMoved) scheduleDrag();
+    };
+
+    // Suppress native text dragging without changing inherited user-select
+    // for every element in a long note at drag start and release.
+    const preventTextSelection = (event: Event) => event.preventDefault();
 
     const cleanupDrag = () => {
       const state = dragRef.current;
       if (!state.isDragging) return;
 
       state.isDragging = false;
+      state.cachedBlocks.clear();
+      state.sourceDoc = null;
+      clearMarks();
+      state.selectedPositions = [];
 
       if (state.rafId !== null) {
         cancelAnimationFrame(state.rafId);
@@ -361,14 +369,11 @@ export function useBlockDrag({
         box.style.display = "none";
       }
 
-      // Remove drag body classes and WebKit text selection overrides
       document.body.classList.remove("is-block-dragging");
-      scrollContainer.classList.remove("is-block-dragging");
-      document.body.style.removeProperty("-webkit-user-select");
-      document.body.style.removeProperty("user-select");
+      scrollContainer.removeEventListener("selectstart", preventTextSelection);
 
-      scrollContainer.removeEventListener("scroll", handleScrollDuringDrag);
-      window.removeEventListener("resize", refreshCachedBlocks);
+      scrollContainer.removeEventListener("scroll", scheduleDrag);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);
@@ -378,9 +383,12 @@ export function useBlockDrag({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         updateSelectedPositionsInView([]);
         cleanupDrag();
+      } else if (dragRef.current.hasMoved && !["Shift", "Meta", "Control", "Alt"].includes(e.key)) {
+        // Clipboard and editing shortcuts must see the current selection.
+        handlePointerUp();
       }
     };
 
@@ -400,104 +408,86 @@ export function useBlockDrag({
       view.dispatch(tr);
     };
 
-    const runDragLoop = () => {
+    const updateDrag = (live: boolean) => {
       const state = dragRef.current;
-      if (!state.isDragging) {
-        state.rafId = null;
-        return;
-      }
-
+      if (!state.isDragging || editor.isDestroyed) return;
+      if (state.sourceDoc !== editor.view.state.doc) return cleanupDrag();
       const container = scrollContainerRef.current;
-      if (!container) {
-        state.rafId = null;
-        return;
-      }
-
+      if (!container) return;
       const containerRect = container.getBoundingClientRect();
-
-      // 1. Auto-scroll step with quadratic speed ramping
-      const speed = calculateAutoScrollSpeed(state.currentPointerY, container, {
-        zoneSize: 60,
-        maxSpeed: 18,
-      });
-
-      if (speed !== 0) {
-        container.scrollTop += speed;
+      const curRelX = Math.max(0, Math.min(containerRect.width, state.currentPointerX - containerRect.left));
+      if (live) {
+        const speed = calculateAutoScrollSpeed(state.currentPointerY, container);
+        if (speed !== 0 && scrollBlockBy(container, speed)) scheduleDrag();
       }
-
-      // 2. Recompute doc coordinates after scroll
-      const currentDocY = state.currentPointerY - containerRect.top + container.scrollTop;
+      const scrollTop = container.scrollTop;
+      const currentDocY = Math.max(0, Math.min(containerRect.height, state.currentPointerY - containerRect.top)) + scrollTop;
       const minDocY = Math.min(state.startDocY, currentDocY);
       const maxDocY = Math.max(state.startDocY, currentDocY);
-
-      const curRelX = state.currentPointerX - containerRect.left;
       const minDocX = Math.min(state.startRelX, curRelX);
       const maxDocX = Math.max(state.startRelX, curRelX);
-
-      const width = Math.abs(curRelX - state.startRelX);
-      const height = Math.abs(currentDocY - state.startDocY);
-
-      if (width > 3 || height > 3) {
-        state.hasMoved = true;
+      // While moving, only visible rows need a preview. Resolve the complete
+      // range once on release, including rows scrolled out of the viewport.
+      const rows = live
+        ? measureBlocks(containerRect, scrollTop, Math.max(minDocY, scrollTop), Math.min(maxDocY, scrollTop + containerRect.height))
+        : measureBlocks(containerRect, scrollTop, minDocY, maxDocY);
+      const hit = getIntersectingBlockIndices(rows, minDocY, maxDocY, minDocX, maxDocX);
+      const selected = hit ? hit.selectedIndices.map(i => rows[i]) : [];
+      if (!live) {
+        state.selectedPositions = selected.map(row => row.pos);
+        return;
       }
 
-      const hit = getIntersectingBlockIndices(
-        state.cachedBlocks,
-        minDocY,
-        maxDocY,
-        minDocX,
-        maxDocX
-      );
-
-      const newPositions = hit ? hit.selectedIndices.map((i) => state.cachedBlocks[i].pos) : [];
-
-      const isDifferent =
-        newPositions.length !== state.selectedPositions.length ||
-        newPositions.some((pos, i) => pos !== state.selectedPositions[i]);
-
-      if (isDifferent) {
-        state.selectedPositions = newPositions;
-        updateSelectedPositionsInView(newPositions);
-      }
-
-      // 4. Update rubber-band marquee box in container coordinates
       const box = rubberBandRef.current;
       if (box) {
-        if (state.hasMoved) {
-          box.style.display = "block";
-          box.style.left = `${minDocX}px`;
-          box.style.top = `${minDocY}px`;
-          box.style.width = `${width}px`;
-          box.style.height = `${height}px`;
-        } else {
-          box.style.display = "none";
+        box.style.display = "block";
+        const marquee = box.firstElementChild as HTMLElement | null;
+        if (marquee) {
+          marquee.style.transform = `translate3d(${minDocX}px, ${minDocY}px, 0)`;
+          marquee.style.width = `${maxDocX - minDocX}px`;
+          marquee.style.height = `${maxDocY - minDocY}px`;
         }
+        previewSelection(selected, box, scrollTop, scrollTop + containerRect.height);
       }
-
-      // 5. Keep loop running continuously while dragging
-      state.rafId = requestAnimationFrame(runDragLoop);
     };
 
     const handlePointerMove = (e: PointerEvent) => {
       const state = dragRef.current;
-      if (!state.isDragging) return;
+      if (!state.isDragging || (e.pointerId != null && e.pointerId !== state.pointerId)) return;
 
       if (e.buttons !== 1) {
         handlePointerUp();
         return;
       }
 
+      // Momentum scrolling can move the document under a stationary click.
+      // Cross the threshold in screen coordinates before following scroll.
+      if (!state.hasMoved && Math.abs(e.clientX - state.currentPointerX) <= 3 &&
+          Math.abs(e.clientY - state.currentPointerY) <= 3) return;
+      if (!state.hasMoved && blockSelectionPluginKey.getState(editor.view.state)?.selectedPositions.length) {
+        updateSelectedPositionsInView([]);
+      }
+      state.hasMoved = true;
       state.currentPointerX = e.clientX;
       state.currentPointerY = e.clientY;
+      scheduleDrag();
     };
 
-    const handlePointerCancel = () => {
-      cleanupDrag();
+    const handlePointerCancel = (event: PointerEvent) => {
+      if (event.pointerId == null || event.pointerId === dragRef.current.pointerId) cleanupDrag();
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (event?: PointerEvent) => {
       const state = dragRef.current;
+      if (event?.pointerId != null && event.pointerId !== state.pointerId) return;
+      if (editor.isDestroyed || state.sourceDoc !== editor.view.state.doc) return cleanupDrag();
+      if (state.hasMoved && event?.pointerId != null) {
+        state.currentPointerX = event.clientX;
+        state.currentPointerY = event.clientY;
+      }
       if (state.isDragging) {
+        // Pointer-up can arrive before the pending movement frame.
+        if (state.hasMoved) updateDrag(false);
         if (!state.hasMoved) {
           // Always clear block selection when clicking without dragging
           updateSelectedPositionsInView([]);
@@ -517,10 +507,11 @@ export function useBlockDrag({
             });
             if (clickPos) {
               editor.commands.setTextSelection(clickPos.pos);
-            } else if (state.cachedBlocks.length > 0) {
-              const blockIdx = findBlockIndexByDocY(state.cachedBlocks, state.startDocY, true);
-              if (blockIdx >= 0 && blockIdx < state.cachedBlocks.length) {
-                const b = state.cachedBlocks[blockIdx];
+            } else {
+              const rows = measureBlocks(scrollContainer.getBoundingClientRect(), scrollContainer.scrollTop, state.startDocY, state.startDocY);
+              const blockIdx = findBlockIndexByDocY(rows, state.startDocY, true);
+              if (blockIdx >= 0 && blockIdx < rows.length) {
+                const b = rows[blockIdx];
                 const targetPos = state.isRightMargin || state.isBeyondText
                   ? Math.max(b.pos, b.pos + b.nodeSize - 1)
                   : Math.min(editor.state.doc.content.size, b.pos + 1);
@@ -530,22 +521,16 @@ export function useBlockDrag({
             editor.view.focus();
           }
         } else {
-          // Drag finished
-          if (state.selectedPositions.length > 0) {
-            updateSelectedPositionsInView(state.selectedPositions);
-            setLastDragEndTime(Date.now());
-            editor?.view?.focus();
-          } else {
-            updateSelectedPositionsInView([]);
-            setLastDragEndTime(Date.now());
-          }
+          updateSelectedPositionsInView(state.selectedPositions);
+          setLastDragEndTime(Date.now());
+          if (state.selectedPositions.length) editor.view.focus();
         }
       }
       cleanupDrag();
     };
 
     const handlePointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return; // Only primary mouse button
+      if (e.button !== 0 || dragRef.current.isDragging) return; // Only primary mouse button
 
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -579,8 +564,12 @@ export function useBlockDrag({
       const tiptapDom = view.dom;
       const editorRect = tiptapDom.getBoundingClientRect();
       const style = window.getComputedStyle(tiptapDom);
-      const paddingLeft = parseFloat(style.paddingLeft) || 40;
-      const paddingRight = parseFloat(style.paddingRight) || 40;
+      // Computed paddings are local CSS pixels. Pointer events and DOMRects
+      // are in viewport pixels, including the editor frame's CSS zoom.
+      const scale = editorRect.width / tiptapDom.offsetWidth;
+      const zoom = Number.isFinite(scale) && scale > 0 ? scale : 1;
+      const paddingLeft = (parseFloat(style.paddingLeft) || 40) * zoom;
+      const paddingRight = (parseFloat(style.paddingRight) || 40) * zoom;
 
       // The text column: horizontal area where the editor renders text
       const textColumnLeft = editorRect.left + paddingLeft;
@@ -665,31 +654,6 @@ export function useBlockDrag({
       const startDocY = e.clientY - containerRect.top + scrollTop;
       const startRelX = e.clientX - containerRect.left;
 
-      // Cache block rects and their real content rects at drag start
-      const blocks: BlockInfo[] = getAllBlocks(view.state.doc);
-      const cachedBlocks: CachedBlockRect[] = [];
-
-      for (let i = 0; i < blocks.length; i++) {
-        const b = blocks[i];
-        const dom = getBlockDom(view, b.pos);
-        if (dom) {
-          const r = dom.getBoundingClientRect();
-          const contentRects = getBlockContentRects(dom, containerRect, scrollTop);
-          cachedBlocks.push({
-            index: i,
-            pos: b.pos,
-            nodeSize: b.nodeSize,
-            docTop: r.top - containerRect.top + scrollTop,
-            docBottom: r.bottom - containerRect.top + scrollTop,
-            docLeft: r.left - containerRect.left,
-            docRight: r.right - containerRect.left,
-            contentRects,
-          });
-        }
-      }
-
-      if (cachedBlocks.length === 0) return;
-
       try {
         target.setPointerCapture(e.pointerId);
       } catch {
@@ -697,9 +661,7 @@ export function useBlockDrag({
       }
 
       document.body.classList.add("is-block-dragging");
-      scrollContainer.classList.add("is-block-dragging");
-      document.body.style.setProperty("-webkit-user-select", "none", "important");
-      document.body.style.setProperty("user-select", "none", "important");
+      scrollContainer.addEventListener("selectstart", preventTextSelection);
 
       const state = dragRef.current;
       state.isDragging = true;
@@ -709,7 +671,9 @@ export function useBlockDrag({
       state.startDocY = startDocY;
       state.currentPointerX = e.clientX;
       state.currentPointerY = e.clientY;
-      state.cachedBlocks = cachedBlocks;
+      state.cachedBlocks.clear();
+      state.sourceDoc = view.state.doc;
+      state.zoom = zoom;
       state.selectedPositions = [];
       state.hasMoved = false;
       state.isAboveFirstBlock = isAboveFirstBlock;
@@ -719,10 +683,8 @@ export function useBlockDrag({
       state.isEmptyBlock = isEmptyBlock;
       state.isBeyondText = isBeyondText;
 
-      state.rafId = requestAnimationFrame(runDragLoop);
-
-      scrollContainer.addEventListener("scroll", handleScrollDuringDrag, { passive: true });
-      window.addEventListener("resize", refreshCachedBlocks, { passive: true });
+      scrollContainer.addEventListener("scroll", scheduleDrag, { passive: true });
+      window.addEventListener("resize", onResize, { passive: true });
       window.addEventListener("pointermove", handlePointerMove, { passive: true });
       window.addEventListener("pointerup", handlePointerUp);
       window.addEventListener("pointercancel", handlePointerCancel);

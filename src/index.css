@@ -413,7 +413,9 @@ html, body, #root {
   box-shadow: var(--btn-liquid-shadow);
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property: transform, color, background-color, border-color, box-shadow;
+  transition-duration: 0.14s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -890,7 +892,9 @@ body:not(:has(.command-overlay, .smart-search-overlay)) .title-bar-left:has(> .f
   font-family: inherit;
   font-weight: 450;
   cursor: pointer;
-  transition: all 0.1s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property: transform, color, background-color;
+  transition-duration: 0.1s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   text-align: left;
   width: 100%;
 }
@@ -1014,15 +1018,14 @@ body:not(:has(.command-overlay, .smart-search-overlay)) .title-bar-left:has(> .f
   max-width: 100%;
 }
 
-/* Hide native caret when smooth caret is enabled, show dynamic accent native caret if disabled */
-html:not([data-smooth-caret="false"]) .tiptap {
-  caret-color: transparent;
-}
-html[data-smooth-caret="false"] .tiptap {
+/* Only replace the native caret in the editor that owns the overlay. */
+.tiptap {
   caret-color: var(--color-accent);
 }
+html[data-smooth-caret="true"] .editor-content-frame:has(> .notefast-smooth-caret-layer) .tiptap {
+  caret-color: transparent;
+}
 
-/* ── Smooth Caret (VS Code Fluid Gliding & Breathing Pulse) ───── */
 .notefast-smooth-caret-layer {
   position: absolute;
   inset: 0;
@@ -1041,18 +1044,17 @@ html[data-smooth-caret="false"] .tiptap {
   pointer-events: none;
   z-index: 20;
   opacity: 0;
-  will-change: transform, opacity;
-  /* Instant positioning during snaps, clicks, and note switches */
-  transition: opacity 120ms ease-out;
 }
 
-/* Fluid gliding transition during active typing and keyboard navigation */
+/* The Smooth Cursor Caret command controls the short typing glide. */
 .notefast-smooth-caret.is-smooth {
-  transition: transform 80ms cubic-bezier(0, 0, 0.2, 1), opacity 120ms ease-out;
+  transition: transform 85ms cubic-bezier(0.2, 0.3, 0.65, 1);
 }
 
-.notefast-smooth-caret.is-blinking {
-  animation: smoothCaretPulse 1.05s ease-in-out infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .notefast-smooth-caret.is-blinking {
+    animation: smoothCaretPulse 1.05s ease-in-out infinite;
+  }
 }
 
 @keyframes smoothCaretPulse {
@@ -1065,8 +1067,8 @@ html[data-smooth-caret="false"] .tiptap {
 }
 
 /* Let the first heading scale with the note and the user's zoom. */
-.tiptap > h1:first-child,
-.tiptap > h2:first-child {
+.tiptap:not(.is-body-preview) > h1:first-child,
+.tiptap:not(.is-body-preview) > h2:first-child {
   font-size: clamp(1.45rem, 1.1rem + 1.8vw, 1.75rem);
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -1077,61 +1079,49 @@ html[data-smooth-caret="false"] .tiptap {
   margin-bottom: 0.65em !important;
 }
 
-.tiptap > .is-empty {
+.tiptap > :is(p, h1, h2, h3).is-empty {
   position: relative;
+  container: note-hint / inline-size;
 }
 
-/* Placeholder for empty first node (title placeholder) */
-.tiptap > .is-empty:first-child::before {
-  content: attr(data-placeholder);
+/* One hint on the insertion line, using the block's actual type metrics. */
+.tiptap > .is-empty[data-placeholder]:not([data-placeholder=""], [data-block-selected])::before {
+  content: var(--hint-copy, attr(data-placeholder));
   position: absolute;
-  left: 0;
-  top: 0;
+  inset: 0 0 auto;
+  padding-inline-start: 0.12em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--editor-placeholder-fg);
+  font: inherit;
+  letter-spacing: inherit;
   pointer-events: none;
-  font-style: normal;
-  line-height: inherit;
-  font-size: inherit;
-  font-weight: 600;
+  user-select: none;
+}
+
+.tiptap > .is-empty:first-child::before {
   opacity: 0.8;
 }
 
-/* Placeholder for empty nodes after the first */
-.tiptap > .is-empty:not(:first-child)::before {
-  content: attr(data-placeholder);
-  position: absolute;
-  left: 0;
-  top: 0;
-  color: var(--editor-placeholder-fg);
-  pointer-events: none;
-  font-style: normal;
-  line-height: inherit;
-  font-size: inherit;
-  font-weight: inherit;
+/* Choose the hint by the actual available line width, including editor zoom. */
+@container note-hint (max-width: 13em) {
+  .tiptap > p.is-empty:not(:first-child)::before {
+    --hint-copy: "Type /";
+  }
 }
 
-.tiptap [data-placeholder=""]::before {
-  display: none !important;
-}
-
-/* When an empty block is selected, align the placeholder with the 8px padding */
-.tiptap > .is-empty.raynote-block-selected::before,
-.tiptap > .is-empty.notefast-block-selected::before,
-.tiptap .is-empty.raynote-block-selected::before,
-.tiptap .is-empty.notefast-block-selected::before {
-  left: 8px !important;
-}
-
-.tiptap blockquote.is-empty::before,
-.tiptap blockquote.is-empty.raynote-block-selected::before {
-  left: 14px !important;
+@container note-hint (max-width: 5.5em) {
+  .tiptap > .is-empty:first-child::before {
+    --hint-copy: "Title";
+  }
 }
 
 .tiptap > * + * {
   margin-top: 0.5em;
 }
 
-.tiptap > p:first-child {
+.tiptap:not(.is-body-preview) > p:first-child {
   font-size: 1.15rem;
   font-weight: 600;
   line-height: 1.35;
@@ -1195,43 +1185,35 @@ html[data-smooth-caret="false"] .tiptap {
   padding-bottom: 0;
 }
 
-/* Lists */
+/* A shared text column keeps every continuation line clear of its marker. */
 .tiptap ul:not([data-type="taskList"]),
 .tiptap ol {
-  padding-left: 0;
+  --list-gutter: 1.5rem;
+  padding-inline-start: var(--list-gutter);
   margin: 0.5em 0;
+  list-style-position: outside;
 }
 
 .tiptap ul:not([data-type="taskList"]) { list-style-type: disc; }
-.tiptap ol { list-style-type: decimal; }
-
-.tiptap ul:not([data-type="taskList"]) li,
-.tiptap ol li {
-  list-style-position: inside;
-  margin-bottom: 6px;
-  line-height: 1.65;
-  color: var(--text-primary);
-  padding-top: 0;
-  padding-bottom: 0;
+/* Keep the column stable as numbering grows, including lists that resume at 100. */
+.tiptap ol {
+  list-style-type: decimal;
+  --list-gutter: 2.25rem;
 }
+.tiptap ol:has(> li > h1:first-child) { --list-gutter: 2.75rem; }
 
-.tiptap ul:not([data-type="taskList"]) li::marker {
+.tiptap ul:not([data-type="taskList"]) > li::marker {
   color: var(--editor-marker-fg);
   font-size: 1.05em;
 }
 
-.tiptap ol li::marker {
+.tiptap ol > li::marker {
   color: var(--editor-marker-fg);
   font-weight: 600;
 }
 
-/* Nested lists: indent cleanly */
-.tiptap ul:not([data-type="taskList"]) ul,
-.tiptap ul:not([data-type="taskList"]) ol,
-.tiptap ol ul,
-.tiptap ol ol {
-  padding-left: 1.4em;
-  margin: 0.2em 0;
+.tiptap li :is(ol, ul) {
+  margin-block: 0.2em;
 }
 
 .tiptap li {
@@ -1242,16 +1224,11 @@ html[data-smooth-caret="false"] .tiptap {
   padding-bottom: 0;
 }
 
-.tiptap li p {
-  margin: 0;
-  display: inline;
-  padding: 0;
-}
-
-/* Inline headings share the first line with the native list marker. */
+.tiptap li p,
 .tiptap li > :is(h1, h2, h3):first-child {
-  display: inline;
+  display: block;
   margin: 0;
+  padding: 0;
 }
 
 .tiptap li:has(> h1:first-child)::marker { font-size: 1.7rem; }
@@ -1272,12 +1249,13 @@ html[data-smooth-caret="false"] .tiptap {
 
 /* Task list */
 .tiptap ul[data-type="taskList"] {
+  --list-gutter: 0px;
   list-style: none;
   padding-left: 0;
   max-width: 100%;
 }
 
-.tiptap ul[data-type="taskList"] li {
+.tiptap ul[data-type="taskList"] > li {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -1289,7 +1267,7 @@ html[data-smooth-caret="false"] .tiptap {
   padding-bottom: 0 !important;
 }
 
-.tiptap ul[data-type="taskList"] li > div {
+.tiptap ul[data-type="taskList"] > li > div {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
@@ -1300,7 +1278,7 @@ html[data-smooth-caret="false"] .tiptap {
   padding-bottom: 0 !important;
 }
 
-.tiptap ul[data-type="taskList"] li > div > p {
+.tiptap ul[data-type="taskList"] > li > div > p {
   margin: 0;
   line-height: 1.65;
   min-width: 0;
@@ -1311,22 +1289,22 @@ html[data-smooth-caret="false"] .tiptap {
   padding-bottom: 0 !important;
 }
 
-.tiptap ul[data-type="taskList"] li > label {
+.tiptap ul[data-type="taskList"] > li > label {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  margin-top: 4px;
+  margin-top: calc(0.825em - 8px);
 }
 
 /* Center the checkbox on the first heading line, including wrapped tasks. */
-.tiptap ul[data-type="taskList"] li > div > :is(h1, h2, h3):first-child {
+.tiptap ul[data-type="taskList"] > li > div > :is(h1, h2, h3):first-child {
   margin: 0;
 }
 .tiptap li:has(> div > h1:first-child) > label { margin-top: calc(1.105rem - 8px); }
 .tiptap li:has(> div > h2:first-child) > label { margin-top: calc(0.8775rem - 8px); }
 .tiptap li:has(> div > h3:first-child) > label { margin-top: calc(0.77rem - 8px); }
 
-.tiptap ul[data-type="taskList"] li > label input[type="checkbox"] {
+.tiptap ul[data-type="taskList"] > li > label input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
   width: 16px;
@@ -1335,16 +1313,17 @@ html[data-smooth-caret="false"] .tiptap {
   border-radius: 6px;
   background: var(--btn-liquid-bg);
   cursor: pointer;
-  transition: all 0.1s ease;
+  transition-property: background-color, border-color;
+  transition-duration: 0.1s;
   position: relative;
 }
 
-.tiptap ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+.tiptap ul[data-type="taskList"] > li > label input[type="checkbox"]:checked {
   background: var(--color-accent);
   border-color: var(--color-accent);
 }
 
-.tiptap ul[data-type="taskList"] li > label input[type="checkbox"]:checked::after {
+.tiptap ul[data-type="taskList"] > li > label input[type="checkbox"]:checked::after {
   content: '';
   position: absolute;
   left: 4px;
@@ -1356,7 +1335,7 @@ html[data-smooth-caret="false"] .tiptap {
   transform: rotate(45deg);
 }
 
-.tiptap ul[data-type="taskList"] li[data-checked="true"] > div > :is(p, h1, h2, h3) {
+.tiptap ul[data-type="taskList"] > li[data-checked="true"] > div > :is(p, h1, h2, h3) {
   text-decoration: none;
   color: var(--text-muted);
   opacity: 0.65;
@@ -1462,7 +1441,9 @@ html[data-smooth-caret="false"] .tiptap {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   color: var(--text-muted);
   background: transparent;
-  transition: all 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property: background-color, border-color, color;
+  transition-duration: 0.12s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   cursor: pointer;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -1660,7 +1641,8 @@ html[data-smooth-caret="false"] .tiptap {
   border-radius: 4px !important;
   flex-shrink: 0;
   margin-left: auto;
-  transition: all 0.08s ease;
+  transition-property: background-color, color, border-color;
+  transition-duration: 0.08s;
 }
 
 .code-block-copy-btn {
@@ -1674,7 +1656,9 @@ html[data-smooth-caret="false"] .tiptap {
   border: 1px solid transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property: transform, color, background-color, border-color;
+  transition-duration: 0.12s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .code-block-copy-btn:hover {
@@ -2427,7 +2411,9 @@ pre.notefast-code-block:hover {
   color: var(--text-muted);
   border-radius: 9999px;
   cursor: pointer;
-  transition: all 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property: transform, color, background-color, border-color, box-shadow;
+  transition-duration: 0.12s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .toolbar-btn:hover {
@@ -2474,10 +2460,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   pointer-events: none !important;
 }
 
-.command-palette-overlay,
-.smart-search-overlay,
 .shortcuts-overlay,
-.command-overlay:has(> .command-palette),
 .command-overlay:has(> .shortcuts-modal-container),
 .command-overlay:has(.shortcuts-modal-container) {
   padding-top: 24px;
@@ -2485,14 +2468,17 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   animation: none !important;
 }
 
-.command-palette,
-.smart-search-modal,
 .shortcuts-modal-container {
   width: min(420px, calc(100% - 24px));
   max-height: min(480px, calc(100dvh - 36px));
+  border-radius: 28px;
+}
+
+.command-palette,
+.smart-search-modal,
+.shortcuts-modal-container {
   background: var(--steady-glass-surface);
   border: 1px solid var(--picker-rim);
-  border-radius: 28px;
   box-shadow: var(--glass-rim), var(--picker-shadow);
   overflow: hidden;
   display: flex;
@@ -2520,8 +2506,43 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   --picker-control-border: rgba(255, 255, 255, 0.80);
 }
 
+/* Both pickers live inside the resizable note, including in fullscreen. */
+.command-palette-overlay,
+.smart-search-overlay {
+  container: picker-window / size;
+  padding: clamp(12px, 4dvh, 24px) clamp(12px, 4%, 20px);
+  background: transparent;
+  animation: none;
+}
+
+.command-palette,
 .smart-search-modal {
-  max-height: min(410px, calc(100dvh - 36px));
+  --picker-inset: 9px;
+  --picker-row-radius: 17px;
+  --picker-selection-edge: color-mix(in srgb, var(--color-accent-border) 58%, transparent);
+  --picker-icon: 18px;
+  --picker-gap: 8px;
+  --note-row: 44px;
+  --command-row: 31px;
+  container: picker / inline-size;
+  width: min(380px, 100%);
+  max-height: 100%;
+  min-width: 0;
+  /* Keep the lower corners outside the scrolling area, even mid-list. */
+  padding-block: var(--picker-inset);
+  border-radius: calc(var(--picker-row-radius) + var(--picker-inset) + 1px);
+  /* Some WebKit versions skip the compound glass media query above.
+     Keep the underlying document from showing through as sharp text. */
+  -webkit-backdrop-filter: var(--lens-filter, blur(18px) saturate(1.35));
+  backdrop-filter: var(--lens-filter, blur(18px) saturate(1.35));
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .command-palette, .smart-search-modal {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: rgb(var(--glass-surface-rgb));
+  }
 }
 
 .command-search,
@@ -2537,6 +2558,21 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   flex-shrink: 0;
 }
 
+.command-search,
+.smart-search-modal .smart-search-header {
+  height: 34px;
+  margin: 0 var(--picker-inset) 6px;
+  padding: 0 7px 0 9px;
+  gap: var(--picker-gap);
+  border-radius: var(--picker-row-radius);
+}
+
+.command-search > svg,
+.smart-search-modal .smart-search-icon {
+  width: var(--picker-icon);
+  height: 16px;
+}
+
 .command-search input {
   flex: 1;
   min-width: 0;
@@ -2544,10 +2580,16 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   border: none;
   outline: none;
   color: var(--text-primary);
-  font-size: 13.5px;
   font-weight: 500;
   font-family: inherit;
   letter-spacing: -0.01em;
+}
+
+.command-search input,
+.smart-search-modal .smart-search-input {
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
 }
 
 .command-search input::placeholder {
@@ -2559,10 +2601,11 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 .command-view-switch-btn {
   display: inline-flex;
   align-items: center;
-  padding: 4px 9px;
+  padding: 0 7px;
+  height: 22px;
   background: var(--picker-control);
   border: 1px solid var(--picker-rim);
-  border-radius: 9999px;
+  border-radius: var(--glass-radius-pill);
   color: var(--color-accent-text, var(--color-accent));
   font-size: 10.5px;
   font-weight: 500;
@@ -2577,37 +2620,70 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   color: var(--text-primary);
 }
 
-.command-palette {
-  padding-bottom: 8px;
-}
-
-.command-list {
+.command-list,
+.smart-search-list {
   min-height: 0;
-  max-height: 360px;
-  overflow-y: auto;
-  padding: 6px 10px;
-  scroll-padding-block: 6px;
-  scrollbar-gutter: stable both-edges;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  padding-inline: var(--picker-inset);
   overscroll-behavior: contain;
 }
 
-.command-item {
+/* Keep the search field and highlight on the same edges with or without
+   a scrollbar. Use block flow for results so WebKit reserves both gutters. */
+@supports (scrollbar-gutter: stable both-edges) {
+  .command-list,
+  .smart-search-list {
+    padding-inline: calc(var(--picker-inset) - 4px);
+    scrollbar-gutter: stable both-edges;
+  }
+}
+
+:is(.command-list, .smart-search-list)::-webkit-scrollbar {
+  width: 4px;
+}
+
+/* Category headings take one command slot, so arrow navigation reveals
+   whole rows even when crossing between groups. */
+.command-list { max-height: calc(10 * var(--command-row)); }
+.smart-search-list { max-height: calc(7 * var(--note-row)); }
+
+@container picker-window (max-height: 390px) {
+  .command-list { max-height: calc(8 * var(--command-row)); }
+  .smart-search-list { max-height: calc(6 * var(--note-row)); }
+}
+
+/* At very short content heights, deduct the 34px field, 6px gap and
+   two 10px edges before rounding down to whole rows. */
+@container picker-window (max-height: 324px) {
+  .command-list { max-height: round(down, 100cqh - 60px, var(--command-row)); }
+  .smart-search-list { max-height: round(down, 100cqh - 60px, var(--note-row)); }
+}
+
+.command-item,
+.smart-search-list .smart-search-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 10px;
-  height: 38px;
-  min-height: 38px;
-  max-height: 38px;
-  box-sizing: border-box;
+  gap: var(--picker-gap);
+  padding: 0 9px;
+  min-height: 0;
   width: 100%;
-  border-radius: 12px;
+  border-radius: var(--picker-row-radius);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: none;
   text-align: left;
+}
+
+.smart-search-list .smart-search-item {
+  height: var(--note-row);
+  user-select: none;
+}
+
+.command-item {
+  height: var(--command-row);
+  transition: none;
   font-family: inherit;
   font-size: 12.5px;
   overflow: hidden;
@@ -2618,15 +2694,16 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   border-color: transparent !important;
 }
 
-.command-item.is-selected {
+.command-item.is-selected,
+.smart-search-list .smart-search-item.is-selected {
   background: var(--color-accent-muted);
-  border-color: var(--color-accent-border);
+  border-color: var(--picker-selection-edge);
   color: var(--text-primary);
 }
 
 .command-item-icon,
 .smart-search-item-icon {
-  width: 26px;
+  width: var(--picker-icon, 26px);
   height: 24px;
   display: grid;
   place-items: center;
@@ -2640,6 +2717,13 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   height: 17px;
   stroke-width: 2.15;
   color: inherit !important;
+}
+
+.command-item-icon > svg,
+.smart-search-list .smart-search-item-icon > svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
 }
 
 .command-item.is-selected .command-item-icon,
@@ -2664,24 +2748,31 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   text-overflow: ellipsis;
 }
 
-.command-item-label.disabled {
-  color: var(--text-subtle);
+.command-item[aria-disabled="true"] {
+  cursor: default;
+}
+
+.command-item[aria-disabled="true"] > * {
+  opacity: 0.55;
 }
 
 .command-item-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  max-width: 46%;
+  min-width: 0;
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .command-alias-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 20px;
-  padding: 0 7px;
-  font-size: 10.5px;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 16px;
+  padding: 0 5px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.02em;
   border-radius: 6px;
@@ -2713,6 +2804,52 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   font-size: 9.5px;
   font-family: inherit;
   font-weight: 550;
+}
+
+/* The command name and shortcut take priority over secondary metadata. */
+.command-alias-badge:has(~ .command-badge ~ .command-item-shortcut) {
+  display: none;
+}
+
+@container picker (max-width: 346px) {
+  .command-alias-badge:not(:only-child),
+  .command-badge:has(+ .command-item-shortcut),
+  .command-view-hotkey {
+    display: none;
+  }
+  .command-item-meta {
+    max-width: 36%;
+  }
+  .command-item-shortcut kbd {
+    min-width: 16px;
+    padding-inline: 2px;
+  }
+}
+
+@container picker (max-width: 310px) {
+  .command-search input::placeholder {
+    font-size: 12px;
+  }
+}
+
+@container picker (max-width: 280px) {
+  .command-alias-badge { display: none; }
+  .command-item-shortcut kbd {
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font-size: 11px;
+  }
+  .command-badge { padding-inline: 3px; }
+}
+
+:is(.command-list, .smart-search-list) .smart-search-empty :is(.smart-search-empty-desc, .smart-search-empty-title) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
 }
 
 /* ── Slash Command Menu (Liquid Glass & Ultra-Minimalistic) ─ */
@@ -2941,6 +3078,40 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 /* ── Notion-style Block Selection ──────────────────────── */
+.block-drag-overlay {
+  display: none;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+  /* Only composite the live overlay. Keep its invalidations out of the
+     underlying WebKit text layer while scrolling a large document. */
+  contain: layout style;
+  transform: translateZ(0);
+}
+
+.block-drag-marquee,
+.block-drag-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--color-accent-subtle);
+  border-radius: calc(6px * var(--drag-zoom, 1));
+  box-shadow: 0 0 0 calc(1px * var(--drag-zoom, 1)) var(--color-accent-border);
+}
+
+.block-drag-marquee {
+  border-radius: 8px;
+  border: 1px solid var(--color-accent-border);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .block-drag-highlight { animation: fadeIn 80ms ease-out; }
+}
+
+.is-block-dragging .notefast-smooth-caret { opacity: 0 !important; }
+
 .raynote-block-selected,
 .notefast-block-selected {
   background-color: var(--color-accent-subtle, rgba(14, 165, 233, 0.08)) !important;
@@ -2953,35 +3124,34 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   padding-bottom: 0 !important;
 }
 
-/* Left & right margin/padding ONLY for todolist, bullet points, normal paragraph, headings, numlist */
-.tiptap ul[data-type="taskList"] li.raynote-block-selected,
-.tiptap ul[data-type="taskList"] li.notefast-block-selected,
-.tiptap ul:not([data-type="taskList"]) li.raynote-block-selected,
-.tiptap ul:not([data-type="taskList"]) li.notefast-block-selected,
-.tiptap ol li.raynote-block-selected,
-.tiptap ol li.notefast-block-selected,
-.tiptap > p.raynote-block-selected,
-.tiptap > p.notefast-block-selected,
-.tiptap > hr.raynote-block-selected,
-.tiptap > hr.notefast-block-selected,
-.tiptap > h1.raynote-block-selected,
-.tiptap > h1.notefast-block-selected,
-.tiptap > h2.raynote-block-selected,
-.tiptap > h2.notefast-block-selected,
-.tiptap > h3.raynote-block-selected,
-.tiptap > h3.notefast-block-selected,
-.tiptap > h4.raynote-block-selected,
-.tiptap > h4.notefast-block-selected,
-.tiptap > h5.raynote-block-selected,
-.tiptap > h5.notefast-block-selected,
-.tiptap > h6.raynote-block-selected,
-.tiptap > h6.notefast-block-selected {
-  margin-left: -8px !important;
-  padding-left: 8px !important;
-  margin-right: -8px !important;
-  padding-right: 8px !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
+/* Paint selection outside text boxes. Changing margins or padding here
+   moves glyphs and native list markers at fractional editor zoom levels. */
+.tiptap :is(p, h1, h2, h3, h4, h5, h6, li):is(.raynote-block-selected, .notefast-block-selected) {
+  isolation: isolate;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.tiptap :is(p, h1, h2, h3, h4, h5, h6, li):is(.raynote-block-selected, .notefast-block-selected)::after {
+  content: "";
+  position: absolute;
+  inset: 0 -8px;
+  inset-inline-start: calc(-8px - var(--list-gutter, 0px));
+  pointer-events: none;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--color-accent-subtle);
+  box-shadow: 0 0 0 1px var(--color-accent-border);
+}
+
+/* An item with a nested list selects its first text block independently. */
+.tiptap ul[data-type="taskList"] > li > div > :is(p, h1, h2, h3)[data-block-selected] {
+  --list-gutter: 24px;
+}
+
+.tiptap > hr:is(.raynote-block-selected, .notefast-block-selected) {
+  margin-inline: -8px !important;
+  padding-inline: 8px !important;
   max-width: none !important;
 }
 
@@ -3130,13 +3300,6 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 .raynote-block-selected .floating-code-block-toolbar {
   opacity: 0 !important;
   pointer-events: none !important;
-}
-
-/* In block selection drag mode: suppress text selection and WKWebView overscroll jank */
-.is-block-dragging,
-.is-block-dragging * {
-  -webkit-user-select: none !important;
-  user-select: none !important;
 }
 
 /* Only the viewport owns vertical scrolling. overflow-x: hidden on the
@@ -3543,7 +3706,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   border-radius: 9999px;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.1s ease;
+  transition-property: background-color, color, opacity;
+  transition-duration: 0.1s;
 }
 
 .find-bar-btn:hover:not(:disabled) {
@@ -3575,7 +3739,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   font-weight: 500;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.1s ease;
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: 0.1s;
 }
 
 .find-replace-action-btn:hover:not(:disabled) {
@@ -4066,7 +4231,9 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property: transform, color, background-color, border-color, box-shadow;
+  transition-duration: 0.12s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   padding: 0;
 }
 
@@ -4134,7 +4301,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition-property: transform, color, background-color;
+  transition-duration: 0.12s;
   user-select: none;
 }
 
@@ -4795,7 +4963,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--color-accent-active), var(--color-accent-hover));
-  transition: width 180ms ease-out;
+  transition: transform 180ms ease-out;
 }
 
 .settings-update-track .is-waiting {
@@ -6212,8 +6380,10 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
-  padding: 8px 12px 3px 12px;
-  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  padding-inline: 10px;
+  height: var(--command-row);
 }
 
 .command-item-subtitle {
@@ -6228,12 +6398,13 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 .command-badge {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: 18px;
+  white-space: nowrap;
   line-height: 1;
   font-size: 10px;
   font-weight: 600;
-  padding: 0 7px;
-  border-radius: 9999px;
+  padding: 0 6px;
+  border-radius: 6px;
   background: var(--btn-liquid-bg);
   border: 1px solid var(--btn-liquid-border);
   color: var(--text-secondary);
@@ -6376,7 +6547,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   box-shadow: var(--btn-liquid-shadow);
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition-property: transform, color, background-color, border-color, box-shadow;
+  transition-duration: 0.12s;
   flex-shrink: 0;
 }
 
@@ -6399,7 +6571,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   box-shadow: var(--btn-liquid-shadow);
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition-property: transform, color, background-color, border-color, box-shadow;
+  transition-duration: 0.12s;
   flex-shrink: 0;
 }
 
@@ -6598,7 +6771,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition-property: background-color, color, box-shadow, border-color;
+  transition-duration: 0.12s;
   white-space: nowrap;
 }
 
@@ -6641,7 +6815,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition-property: transform, color, background-color, box-shadow, border-color;
+  transition-duration: 0.12s;
   white-space: nowrap;
 }
 
@@ -6883,7 +7058,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   box-shadow: var(--btn-liquid-shadow);
   color: var(--text-primary);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition-property: transform, color, background-color, border-color;
+  transition-duration: 0.12s;
   text-align: left;
 }
 
@@ -6933,7 +7109,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   cursor: pointer;
   padding: 4px 10px;
   border-radius: 9999px;
-  transition: all 0.12s ease;
+  transition-property: background-color, opacity, color;
+  transition-duration: 0.12s;
 }
 
 .drop-prompt-cancel:hover {
@@ -7077,12 +7254,11 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 
 /* Active Highlighted Part: glows up accordingly whether small or big */
 .doc-tick-item.is-active {
-  height: 2px !important;
-  min-height: 2px !important;
+  /* The active tick grows without redistributing the flex column. */
   border-radius: 1px !important;
   background: #ffffff !important;
   box-shadow: 0 0 5px rgba(255, 255, 255, 0.5), 0 0 1px rgba(255, 255, 255, 0.8) !important;
-  transform: none !important;
+  transform: scaleY(calc(2 / 1.5)) !important;
   z-index: 2;
   opacity: 1 !important;
 }
@@ -7205,9 +7381,6 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 24px;
-  background: transparent;
-  animation: none;
 }
 
 .smart-search-icon {
@@ -7245,7 +7418,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   border: 1px solid var(--btn-liquid-border);
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.1s ease;
+  transition-property: background-color, color;
+  transition-duration: 0.1s;
 }
 
 .smart-search-clear-btn:hover {
@@ -7256,10 +7430,11 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 .smart-search-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 8px;
+  padding: 0 7px;
+  height: 22px;
   background: var(--btn-liquid-bg);
   border: 1px solid var(--btn-liquid-border);
-  border-radius: 9999px;
+  border-radius: var(--glass-radius-pill);
   font-size: 10.5px;
   font-weight: 500;
   color: var(--text-muted);
@@ -7267,48 +7442,12 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   flex-shrink: 0;
 }
 
-.smart-search-list {
-  min-height: 0;
-  max-height: 350px;
-  overflow-y: auto;
-  padding: 6px 10px 10px;
-  scroll-padding-block: 6px 10px;
-  scrollbar-gutter: stable both-edges;
-  overscroll-behavior: contain;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.smart-search-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  min-height: 44px;
-  box-sizing: border-box;
-  border-radius: 22px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  user-select: none;
-  text-align: left;
-}
-
-/* Strictly ONLY one item is highlighted - single deliberate selection */
-.smart-search-item.is-selected {
-  background: var(--color-accent-muted);
-  border-color: var(--color-accent-border);
-  color: var(--text-primary);
-}
-
 .smart-search-item-body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .smart-search-item-title {
@@ -7765,11 +7904,24 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 .trash-row.smart-search-item {
+  display: flex;
+  align-items: center;
+  border-radius: 22px;
+  border: 1px solid transparent;
+  user-select: none;
+  text-align: left;
+  color: var(--text-primary);
+  background: transparent;
   justify-content: space-between;
   gap: 6px;
   min-height: 44px;
   padding: 4px 6px;
   cursor: default;
+}
+
+.trash-row.smart-search-item.is-selected {
+  background: var(--color-accent-muted);
+  border-color: var(--color-accent-border);
 }
 
 .trash-note-heading {
@@ -7897,9 +8049,11 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   text-wrap: balance;
 }
 
-.app-shell.is-fullscreen .tiptap {
-  padding-left: max(var(--editor-padding-left), min(104px, 14vw));
-  padding-right: calc(max(var(--editor-padding-left), min(104px, 14vw)) + var(--slider-gutter-width));
+.app-shell.is-fullscreen .editor-content-frame .tiptap {
+  /* The unzoomed controls and slider both fit inside these equal gutters. */
+  padding-inline: max(var(--editor-padding-left), min(104px, 14vw), calc(62px / var(--editor-zoom, 1)));
+  padding-top: max(62px, calc(66px / var(--editor-zoom, 1)));
+  padding-bottom: max(88px, calc(88px / var(--editor-zoom, 1)));
 }
 
 .fullscreen-block-controls {
@@ -7909,6 +8063,10 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   align-items: center;
   gap: 0;
   user-select: none;
+}
+
+.fullscreen-block-controls[data-block-reordering="moving"] {
+  opacity: 0;
 }
 
 .fullscreen-block-controls button {
@@ -7949,6 +8107,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 .fullscreen-block-drop-target,
 .fullscreen-block-drop-line {
   position: fixed;
+  left: 0;
+  top: 0;
   pointer-events: none;
 }
 
@@ -7962,10 +8122,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   z-index: 48;
   height: 3px;
   box-sizing: border-box;
-  border-inline: 4px solid transparent;
   border-radius: 999px;
-  transform: translateY(-50%);
-  background: var(--color-accent) padding-box;
+  background: var(--color-accent);
 }
 
 .fullscreen-block-drag-preview {
@@ -7984,8 +8142,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
   min-height: 0;
 }
 
-.fullscreen-block-preview-content > li {
-  list-style-position: inside;
+.fullscreen-block-preview-content > :is(ol, ul) {
+  margin-block: 0 !important;
 }
 
 /* ── Resizable Image Support ───────────────────────────── */
@@ -8392,7 +8550,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 :is(.command-item, .smart-search-item, .internal-note-picker-row, .code-lang-item)[data-menu-moving]::before {
   inset: -1px;
   background: var(--color-accent-muted);
-  border: 1px solid var(--color-accent-border);
+  border: 1px solid var(--picker-selection-edge, var(--color-accent-border));
 }
 
 .code-lang-item[data-menu-moving]::before { background: var(--glass-item-selected-bg); }

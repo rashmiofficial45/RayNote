@@ -3,6 +3,27 @@ export interface AutoScrollConfig {
   maxSpeed?: number; // default 18px/frame
 }
 
+// WebKit can deliver the last scroll notification *after* pointerup. Track
+// the actual (clamped, rounded) offset so it still belongs to the gesture.
+const autoScrollOffsets = new WeakMap<HTMLElement, number>();
+
+export function scrollBlockBy(container: HTMLElement, delta: number): boolean {
+  const before = container.scrollTop;
+  container.scrollTop = before + delta;
+  const after = container.scrollTop;
+  if (before === after) return false;
+  autoScrollOffsets.set(container, after);
+  return true;
+}
+
+export function isBlockAutoScroll(container: HTMLElement, top: number): boolean {
+  const target = autoScrollOffsets.get(container);
+  if (target === undefined) return false;
+  if (target === top) return true;
+  autoScrollOffsets.delete(container);
+  return false;
+}
+
 /**
  * Calculates auto-scroll speed based on pointer proximity to container edges.
  * Uses a quadratic ease: speed = maxSpeed * (depth / zoneSize)^2.

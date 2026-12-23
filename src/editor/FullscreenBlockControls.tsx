@@ -4,6 +4,7 @@ import { GripVertical, Plus } from "lucide-react";
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { blockSelectionPluginKey, getBlockDom, type BlockInfo } from "../extensions/BlockSelection";
+import { scrollBlockBy } from "../extensions/useAutoScroll";
 import { getBlockSiblings, insertAdjacentBlock, isNoteTitle, moveBlockToBoundary } from "./fullscreenBlockActions";
 
 interface Props {
@@ -34,12 +35,14 @@ function firstLineCenter(element: HTMLElement, rect: DOMRect): number {
   return rect.top + Math.min(rect.height, 28) / 2;
 }
 
-interface DropIndicator {
-  edge: number;
-  top: number;
-  height: number;
-  left: number;
-  width: number;
+// Include the outside marker in the visual column of a list item. Its
+// height is still the item's own, even in a multiline or nested list.
+function blockRect(element: HTMLElement): DOMRect {
+  const rect = element.getBoundingClientRect();
+  if (element.tagName !== "LI" || !element.parentElement) return rect;
+  const list = element.parentElement.getBoundingClientRect();
+  return list.width && list.left < rect.left
+    ? new DOMRect(list.left, rect.top, rect.right - list.left, rect.height) : rect;
 }
 
 interface DragState {
@@ -50,24 +53,36 @@ interface DragState {
   pointerY: number;
   pointerX: number;
   started: boolean;
-  scrollTop: number;
-  rows: HoveredBlock[];
+  rows: BlockInfo[];
+  rects: Map<number, DOMRect>;
   boundary: number | null;
+}
+
+// In a list gutter the pointer targets the list itself. Direct siblings are
+// vertically ordered, so only measure the search path and the gap around Y.
+function closestListItem(list: Element, y: number): HTMLElement | null {
+  const items = list.querySelectorAll<HTMLElement>(":scope > li");
+  if (!items.length) return null;
+  let left = 0;
+  let right = items.length - 1;
+  while (left < right) {
+    const mid = (left + right) >> 1;
+    if (items[mid].getBoundingClientRect().bottom < y) left = mid + 1;
+    else right = mid;
+  }
+  const current = items[left];
+  if (left > 0) {
+    const top = current.getBoundingClientRect().top;
+    const previous = items[left - 1];
+    if (y < top && y - previous.getBoundingClientRect().bottom <= top - y) return previous;
+  }
+  return current;
 }
 
 function hoveredBlock(editor: Editor, target: Element, pointerY: number): HoveredBlock | null {
   const { view } = editor;
-  let item: HTMLElement | null = target.closest("li");
-  if (!item && target.matches("ol, ul")) {
-    const items = Array.from(target.children).filter((child): child is HTMLElement => child instanceof HTMLElement && child.matches("li"));
-    item = items.reduce<HTMLElement | null>((closest, candidate) => {
-      const distance = (element: HTMLElement) => {
-        const rect = element.getBoundingClientRect();
-        return Math.max(rect.top - pointerY, 0, pointerY - rect.bottom);
-      };
-      return !closest || distance(candidate) < distance(closest) ? candidate : closest;
-    }, null);
-  }
+  const item: HTMLElement | null = target.matches("ol, ul")
+    ? closestListItem(target, pointerY) : target.closest("li");
   let element: Element | null = item && view.dom.contains(item) ? item : target;
   if (element !== item || !item) {
     while (element && element.parentElement !== view.dom) element = element.parentElement;
@@ -84,10 +99,10 @@ function hoveredBlock(editor: Editor, target: Element, pointerY: number): Hovere
       // Leaf blocks such as dividers have no interior ProseMirror position.
       const pos = view.posAtDOM(element, 0);
       const node = doc.nodeAt(pos);
-      return node && view.nodeDOM(pos) === element ? { pos, node, nodeSize: node.nodeSize, rect: element.getBoundingClientRect(), element } : null;
+      return node && view.nodeDOM(pos) === element ? { pos, node, nodeSize: node.nodeSize, rect: blockRect(element), element } : null;
     }
     const node = position.node(depth);
-    return { pos: position.before(depth), node, nodeSize: node.nodeSize, rect: element.getBoundingClientRect(), element };
+    return { pos: position.before(depth), node, nodeSize: node.nodeSize, rect: blockRect(element), element };
   } catch {
     return null;
   }
@@ -96,7 +111,8 @@ function hoveredBlock(editor: Editor, target: Element, pointerY: number): Hovere
 export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainerRef, onMenu }: Props) {
   const [hover, setHover] = useState<HoveredBlock | null>(null);
   const [lineCenter, setLineCenter] = useState<number | null>(null);
-  const [indicator, setIndicator] = useState<DropIndicator | null>(null);
+  const targetRef = useRef<HTMLDivElement>(null);
+  const lineRef = useRef<HTMLDivElement>(null);
   const hoverEdgeRef = useRef<number | undefined>(undefined);
   hoverEdgeRef.current = hover?.rect.left;
   const previewRef = useRef<HTMLDivElement>(null);
@@ -108,12 +124,16 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
 
   const stopDrag = () => {
     cancelAnimationFrame(frameRef.current);
+    frameRef.current = 0;
+    if (controlsRef.current) delete controlsRef.current.dataset.blockReordering;
+    if (dragRef.current?.started) setHover(null);
     dragRef.current = null;
     if (previewRef.current) {
       previewRef.current.hidden = true;
       previewRef.current.replaceChildren();
     }
-    setIndicator(null);
+    if (targetRef.current) targetRef.current.hidden = true;
+    if (lineRef.current) lineRef.current.hidden = true;
   };
 
   useEffect(() => {
@@ -121,6 +141,10 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
     if (!scroll) return;
     const onPointer = (event: PointerEvent) => {
       if (dragRef.current || !(event.target instanceof Element) || controlsRef.current?.contains(event.target)) return;
+      if (event.buttons === 1) {
+        setHover(null);
+        return;
+      }
       const block = editor.view.dom.contains(event.target) ? hoveredBlock(editor, event.target, event.clientY) : null;
       if (!block) {
         const bounds = controlsRef.current?.getBoundingClientRect();
@@ -136,6 +160,7 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
     };
     const onScroll = () => {
       if (!dragRef.current) setHover(null);
+      else if (dragRef.current.started) scheduleDrop();
     };
     const onUpdate = () => {
       if (dragRef.current) stopDrag();
@@ -145,6 +170,7 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
       if (event.key !== "Escape" || !dragRef.current) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      suppressGripClick.current = true;
       stopDrag();
     };
     scroll.addEventListener("pointermove", onPointer);
@@ -163,13 +189,14 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
       window.removeEventListener("keydown", onKey, true);
       editor.off("update", onUpdate);
       cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
       dragRef.current = null;
     };
   }, [editor, scrollContainerRef]);
 
   useLayoutEffect(() => {
     if (!hover?.element || !hover.element.isConnected) return;
-    const rect = hover.element.getBoundingClientRect();
+    const rect = blockRect(hover.element);
     setLineCenter(firstLineCenter(hover.element, rect));
     if (rect.left !== hover.rect.left || rect.top !== hover.rect.top) {
       setHover({ ...hover, rect });
@@ -213,7 +240,20 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
       Math.min(460, window.innerHeight * 0.65) / Math.max(1, block.rect.height));
     contents.style.width = `${block.rect.width / zoomLevel}px`;
     contents.style.zoom = String(zoomLevel * fit);
-    contents.append(clone);
+    if (block.pos !== 0) contents.classList.add("is-body-preview");
+    const list = source.parentElement;
+    if (source.tagName === "LI" && list?.matches("ol, ul")) {
+      const wrapper = list.cloneNode(false) as HTMLElement;
+      wrapper.removeAttribute("id");
+      if (wrapper instanceof HTMLOListElement) {
+        const index = Array.prototype.indexOf.call(list.children, source);
+        wrapper.start += index;
+      }
+      wrapper.append(clone);
+      contents.append(wrapper);
+    } else {
+      contents.append(clone);
+    }
     preview.replaceChildren(contents);
     preview.hidden = false;
     const { width, height } = preview.getBoundingClientRect();
@@ -230,96 +270,112 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
     preview.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   };
 
+  // Pointer movement and scroll (including edge auto-scroll) drive the drag.
+  // A stationary grip should not keep painting the same preview.
+  const scheduleDrop = () => {
+    if (frameRef.current) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      updateDrop();
+    });
+  };
+
   const updateDrop = (continueDrag = true) => {
     const drag = dragRef.current;
     const scroll = scrollContainerRef.current;
     if (!drag?.started || !scroll) return;
     const bounds = scroll.getBoundingClientRect();
-    const edge = 44;
+    const edge = 56;
     if (continueDrag) {
-      positionDragPreview(drag);
       if (drag.pointerX >= bounds.left && drag.pointerX < bounds.right &&
           drag.pointerY >= bounds.top && drag.pointerY < bounds.bottom) {
-        if (drag.pointerY < bounds.top + edge) scroll.scrollTop -= Math.min(22, (bounds.top + edge - drag.pointerY) / 3);
-        else if (drag.pointerY > bounds.bottom - edge) scroll.scrollTop += Math.min(22, (drag.pointerY - bounds.bottom + edge) / 3);
+        if (drag.pointerY < bounds.top + edge) scrollBlockBy(scroll, -Math.min(22, (bounds.top + edge - drag.pointerY) / 3));
+        else if (drag.pointerY > bounds.bottom - edge) scrollBlockBy(scroll, Math.min(22, (drag.pointerY - bounds.bottom + edge) / 3));
       }
     }
-    const offset = scroll.scrollTop - drag.scrollTop;
-    const y = drag.pointerY + offset;
-    // Select the block under the pointer. In the gap, use the closest visible edge.
-    const nextIndex = drag.rows.findIndex(({ rect }) => y <= rect.bottom);
-    let row = drag.rows[nextIndex < 0 ? drag.rows.length - 1 : nextIndex];
-    const previous = nextIndex > 0 ? drag.rows[nextIndex - 1] : undefined;
-    if (previous && y < row.rect.top && y - previous.rect.bottom <= row.rect.top - y) row = previous;
-
-    const getDestination = (candidate: typeof row, after: boolean) => {
-      const boundary = candidate.pos + (after ? candidate.nodeSize : 0);
-      if (boundary === drag.block.pos || boundary === drag.block.pos + drag.block.nodeSize ||
-          (boundary === 0 && isNoteTitle(candidate))) return null;
-      return { row: candidate, boundary, edge: (after ? candidate.rect.bottom : candidate.rect.top) - offset };
+    // Read only the siblings along the search path, in stable document
+    // coordinates. The first row measured after scrolling uses the new offset.
+    const scrollTop = scroll.scrollTop;
+    const y = drag.pointerY + scrollTop;
+    const rowAt = (index: number) => {
+      const cached = drag.rects.get(index);
+      if (cached) return cached;
+      const dom = getBlockDom(editor.view, drag.rows[index].pos);
+      if (!dom) return null;
+      const rect = blockRect(dom);
+      const absolute = new DOMRect(rect.left, rect.top + scrollTop, rect.width, rect.height);
+      drag.rects.set(index, absolute);
+      return absolute;
     };
-    let destination = getDestination(row, y >= (row.rect.top + row.rect.bottom) / 2);
-    if (!destination || destination.edge < bounds.top || destination.edge > bounds.bottom) {
-      // A clipped row or the source block can hide the preferred edge during autoscroll.
-      // Pick the closest legal edge, preferring edges already in the viewport.
-      destination = null;
-      let bestDistance = Infinity;
-      for (const candidate of drag.rows) {
-        for (const after of [false, true]) {
-          const next = getDestination(candidate, after);
-          if (!next) continue;
-          const clipped = next.edge < bounds.top || next.edge > bounds.bottom;
-          const distance = Math.abs(next.edge - drag.pointerY) + (clipped ? bounds.height : 0);
-          if (distance >= bestDistance) continue;
-          destination = next;
-          bestDistance = distance;
-        }
+    drag.boundary = null;
+    const target = targetRef.current;
+    const line = lineRef.current;
+    const hideTarget = () => {
+      if (target) target.hidden = true;
+      if (line) line.hidden = true;
+    };
+    let left = 0;
+    let right = drag.rows.length - 1;
+    while (left < right) {
+      const mid = (left + right) >> 1;
+      const rect = rowAt(mid);
+      if (!rect) return hideTarget();
+      if (rect.bottom < y) left = mid + 1;
+      else right = mid;
+    }
+    let rect = rowAt(left);
+    if (!rect) return hideTarget();
+    if (left && y < rect.top) {
+      const previous = rowAt(left - 1);
+      if (previous && y - previous.bottom <= rect.top - y) {
+        left--;
+        rect = previous;
       }
     }
-    drag.boundary = destination?.boundary ?? null;
-    if (!continueDrag) return;
-    const target = destination;
-    setIndicator((current) => {
-      if (!target) return null;
-      const { rect } = target.row;
-      const dropEdge = Math.max(bounds.top + 2, Math.min(bounds.bottom - 2, target.edge));
-      const top = Math.max(bounds.top, rect.top - offset);
-      const bottom = Math.min(bounds.bottom, rect.bottom - offset);
-      const height = Math.max(0, bottom - top);
-      if (current?.edge === dropEdge && current.top === top && current.height === height &&
-          current.left === rect.left && current.width === rect.width) return current;
-      return { edge: dropEdge, top, height, left: rect.left, width: rect.width };
-    });
-    frameRef.current = requestAnimationFrame(() => updateDrop());
+    const row = drag.rows[left];
+    const after = y >= rect.top + rect.height / 2;
+    const boundary = row.pos + (after ? row.nodeSize : 0);
+    if (continueDrag) positionDragPreview(drag);
+    // Dropping back on the source or one of its own edges is a no-op.
+    // Never redirect it to another row just to find a legal destination.
+    if (boundary === drag.block.pos || boundary === drag.block.pos + drag.block.nodeSize ||
+        (boundary === 0 && isNoteTitle(row))) return hideTarget();
+    drag.boundary = boundary;
+    if (!continueDrag || !target || !line) return;
+    const top = Math.max(bounds.top, rect.top - scrollTop);
+    const bottom = Math.min(bounds.bottom, rect.bottom - scrollTop);
+    const edgeY = (after ? rect.bottom : rect.top) - scrollTop;
+    const dropY = Math.max(bounds.top + 2, Math.min(bounds.bottom - 2, edgeY));
+    target.hidden = line.hidden = false;
+    target.style.width = line.style.width = rect.width + "px";
+    target.style.height = Math.max(0, bottom - top) + "px";
+    target.style.transform = `translate3d(${rect.left}px, ${top}px, 0)`;
+    line.style.transform = `translate3d(${rect.left}px, ${dropY}px, 0) translateY(-50%)`;
   };
 
   const startGrip = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (!hover || event.button !== 0) return;
+    if (!hover || event.button !== 0 || dragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     suppressGripClick.current = false;
     if (isNoteTitle(hover)) return;
     const doc = editor.state.doc;
     if (doc.nodeAt(hover.pos) !== hover.node) return;
-    const rows = getBlockSiblings(doc, hover.pos).flatMap((block) => {
-      const dom = getBlockDom(editor.view, block.pos);
-      return dom ? [{ ...block, rect: dom.getBoundingClientRect() }] : [];
-    });
-    if (rows.length < 2) return;
     dragRef.current = {
       block: hover, doc, pointerId: event.pointerId, startY: event.clientY, pointerY: event.clientY, pointerX: event.clientX,
-      started: false, scrollTop: scrollContainerRef.current?.scrollTop ?? 0, rows, boundary: null,
+      started: false, rows: [], rects: new Map(), boundary: null,
     };
+    if (controlsRef.current) controlsRef.current.dataset.blockReordering = "";
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   if (!hover || !editor.isEditable) return null;
   const bounds = scrollContainerRef.current?.getBoundingClientRect();
-  const scale = Math.max(0.75, Math.min(zoomLevel, (hover.rect.left - 10) / 80));
+  const scale = Math.max(0.75, Math.min(zoomLevel, (hover.rect.left - 8) / 70));
   const height = 30 * scale;
   const isFramedBlock = hover.node.type.name === "codeBlock" || hover.node.type.name === "table";
   const anchorTop = isFramedBlock ? hover.rect.top : (lineCenter ?? hover.rect.top + height / 2) - height / 2;
-  if (bounds && (anchorTop + height < bounds.top + 52 || anchorTop > bounds.bottom - height)) return null;
+  if (bounds && (anchorTop + height / 2 < bounds.top + 56 || anchorTop + height / 2 > bounds.bottom - 36)) return null;
   const top = Math.max(bounds?.top ?? 0, Math.min(
     anchorTop,
     (bounds?.bottom ?? window.innerHeight) - height,
@@ -329,7 +385,7 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
     <>
       <div ref={controlsRef} className="fullscreen-block-controls" role="group" aria-label="Block controls"
         onClick={(event) => event.stopPropagation()}
-        style={{ top, left: Math.max(4, hover.rect.left - 70 * scale - 2), fontSize: height }}
+        style={{ top, left: Math.max(4, hover.rect.left - (isNoteTitle(hover) ? 40 : 70) * scale - 2), fontSize: height }}
         onPointerLeave={(event) => {
           if (!dragRef.current && !(event.relatedTarget instanceof Node && scrollContainerRef.current?.contains(event.relatedTarget))) setHover(null);
         }}>
@@ -347,19 +403,23 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
             drag.pointerX = event.clientX;
             if (!drag.started && Math.abs(event.clientY - drag.startY) >= 4) {
               suppressGripClick.current = true;
+              drag.rows = getBlockSiblings(drag.doc, drag.block.pos);
+              if (drag.rows.length < 2) return;
               drag.started = true;
+              if (controlsRef.current) controlsRef.current.dataset.blockReordering = "moving";
               mountDragPreview(drag.block);
-              updateDrop();
             }
+            if (drag.started) scheduleDrop();
           }}
           onPointerUp={(event) => {
             const drag = dragRef.current;
-            if (drag?.started) {
+            if (!drag || drag.pointerId !== event.pointerId) return;
+            if (drag.started) {
               drag.pointerY = event.clientY;
               updateDrop(false);
             }
             stopDrag();
-            if (drag?.started && drag.boundary !== null && drag.doc === editor.state.doc &&
+            if (drag.started && drag.boundary !== null && drag.doc === editor.state.doc &&
                 event.clientX >= 0 && event.clientX < window.innerWidth && event.clientY >= 0 && event.clientY < window.innerHeight) {
               const scroller = scrollContainerRef.current;
               const scrollTop = scroller?.scrollTop ?? 0;
@@ -367,11 +427,10 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
                 // Restoring after layout cancels any scroll anchoring or caret reveal from the move.
                 scroller?.scrollTo({ top: scrollTop, behavior: "instant" });
               }
-              setHover(null);
             }
           }}
-          onPointerCancel={stopDrag}
-          onLostPointerCapture={stopDrag}
+          onPointerCancel={event => { if (event.pointerId === dragRef.current?.pointerId) stopDrag(); }}
+          onLostPointerCapture={event => { if (event.pointerId === dragRef.current?.pointerId) stopDrag(); }}
           onClick={() => {
             if (!suppressGripClick.current) openMenu();
             suppressGripClick.current = false;
@@ -380,14 +439,8 @@ export function FullscreenBlockControls({ editor, zoomLevel = 1, scrollContainer
         </button>}
       </div>
       <div ref={previewRef} className="fullscreen-block-drag-preview" hidden inert aria-hidden="true" />
-      {indicator && (
-        <>
-          <div className="fullscreen-block-drop-target" aria-hidden="true"
-            style={{ top: indicator.top, left: indicator.left, width: indicator.width, height: indicator.height }} />
-          <div className="fullscreen-block-drop-line" aria-hidden="true"
-            style={{ top: indicator.edge, left: indicator.left, width: indicator.width }} />
-        </>
-      )}
+      <div ref={targetRef} className="fullscreen-block-drop-target" hidden aria-hidden="true" />
+      <div ref={lineRef} className="fullscreen-block-drop-line" hidden aria-hidden="true" />
     </>,
     document.body,
   );

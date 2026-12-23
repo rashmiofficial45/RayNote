@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { SmoothCaret, getSelectionCaretCoords } from "../SmoothCaret";
 import { TextSelection } from "@tiptap/pm/state";
+import { blockSelectionPluginKey } from "../../extensions/BlockSelection";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,7 +55,61 @@ describe("Phase 5: SmoothCaret & GPU Loop Cancellation Tests", () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  function mountFocusedCaret() {
+    vi.useFakeTimers();
+    Object.setPrototypeOf(mockEditor.state.selection, TextSelection.prototype);
+    act(() => root.render(<SmoothCaret editor={mockEditor} zoomLevel={1} />));
+    act(() => vi.advanceTimersByTime(40));
+    const caret = container.querySelector<HTMLElement>(".notefast-smooth-caret")!;
+    expect(caret.style.opacity).toBe("1");
+    return caret;
+  }
+
+  it("glides on typing and deletion, snaps on a new line, a long jump or a mouse click", () => {
+    const caret = mountFocusedCaret();
+    const move = (left: number, top: number) => {
+      mockEditor.view.coordsAtPos.mockReturnValue({ left, top, bottom: top + 20 });
+      act(() => {
+        mockEditor.emit("transaction");
+        vi.advanceTimersByTime(32);
+      });
+      return caret.classList.contains("is-smooth");
+    };
+    expect(move(110, 200)).toBe(true);
+    expect(move(100, 200)).toBe(true);
+    expect(move(88, 226)).toBe(false);
+    expect(move(300, 226)).toBe(false);
+    mockEditor.view.dom.dispatchEvent(new MouseEvent("mousedown"));
+    expect(move(295, 226)).toBe(false);
+  });
+
+  it("cancels pending blinks on block or text selection and resumes at the insertion point", () => {
+    const caret = mountFocusedCaret();
+    const block = vi.spyOn(blockSelectionPluginKey, "getState").mockReturnValue({
+      anchor: 0, head: 0, selectedPositions: [0],
+    });
+    const refresh = () => act(() => {
+      mockEditor.emit("transaction");
+      vi.advanceTimersByTime(700);
+    });
+    refresh();
+    expect(caret.style.opacity).toBe("0");
+    expect(caret.classList.contains("is-blinking")).toBe(false);
+
+    block.mockReturnValue(undefined);
+    mockEditor.state.selection.empty = false;
+    refresh();
+    expect(caret.style.opacity).toBe("0");
+    expect(caret.classList.contains("is-blinking")).toBe(false);
+
+    mockEditor.state.selection.empty = true;
+    refresh();
+    expect(caret.style.opacity).toBe("1");
+    expect(caret.classList.contains("is-blinking")).toBe(true);
   });
 
   it("uses the browser's visual caret at a wrapped line instead of the reconstructed position", () => {

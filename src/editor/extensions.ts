@@ -366,9 +366,9 @@ export function getExtensions(
     ShortcutsExtension,
     SearchExtension,
     Placeholder.configure({
-      placeholder: ({ pos, node }) => {
-        // First node in the document → always show "Note Title"
-        if (pos === 0) {
+      placeholder: ({ editor, pos, node }) => {
+        if (!editor.state.selection.empty) return "";
+        if (pos === 0 && (node.type.name === "heading" || node.type.name === "paragraph")) {
           return "Note Title";
         }
         // Top-level empty paragraph where the cursor is

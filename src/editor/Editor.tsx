@@ -33,7 +33,8 @@ import { ImageFullscreenContext } from "./ImageComponent";
 import { FloatingCodeBlockToolbar } from "./FloatingCodeBlockToolbar";
 import { DocumentTickSlider } from "../components/DocumentTickSlider";
 import { useBlockDrag } from "../extensions/useBlockDrag";
-import { getLastDragEndTime } from "../extensions/BlockSelection";
+import { isBlockAutoScroll } from "../extensions/useAutoScroll";
+import { getLastDragEndTime, isBlockGestureActive } from "../extensions/BlockSelection";
 import {
   sliceToMarkdown,
 } from "./markdownUtils";
@@ -1179,6 +1180,10 @@ export function Editor({
     const syncEdgeGuard = (top: number) => {
       const atEdge = atTop(top) || atBottom(top);
       if (atEdge === guardingEdge) return;
+      // Removing a non-passive listener as auto-scroll starts stalls WebKit.
+      // The guard already passes through all mid-document input. Let the next
+      // ordinary scroll or resize detach it after the pointer gesture.
+      if (!atEdge && (isBlockAutoScroll(container, top) || isBlockGestureActive())) return;
       guardingEdge = atEdge;
       if (atEdge) container.addEventListener("wheel", guardEdge, { passive: false });
       else container.removeEventListener("wheel", guardEdge);
@@ -1559,7 +1564,7 @@ export function Editor({
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden relative"
       >
         <div
-          style={zoomLevel && zoomLevel !== 1 ? ({ zoom: zoomLevel } as React.CSSProperties) : undefined}
+          style={{ zoom: zoomLevel, "--editor-zoom": zoomLevel ?? 1 } as React.CSSProperties}
           className="editor-content-frame relative"
         >
           <SmoothCaret
@@ -1580,19 +1585,10 @@ export function Editor({
           <FullscreenBlockControls key={noteId} editor={editor} zoomLevel={zoomLevel} scrollContainerRef={scrollContainerRef}
             onMenu={(point) => setContextMenuState(resolveContextMenuState(editor, point))} />
         )}
-        {/* Notion-style Rubber-band Selection Box */}
-        <div
-          ref={selectionBoxRef}
-          style={{
-            position: "absolute",
-            display: "none",
-            backgroundColor: "var(--color-accent-subtle)",
-            border: "1px solid var(--color-accent-border)",
-            borderRadius: "8px",
-            pointerEvents: "none",
-            zIndex: 50,
-          }}
-        />
+        <div ref={selectionBoxRef} className="block-drag-overlay" aria-hidden="true"
+          style={{ "--drag-zoom": zoomLevel ?? 1 } as React.CSSProperties}>
+          <div className="block-drag-marquee" />
+        </div>
       </div>
       <DocumentTickSlider scrollContainerRef={scrollContainerRef} />
       <div className="editor-status-footer">

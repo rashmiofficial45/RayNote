@@ -64,6 +64,7 @@ describe("useBlockDrag Hook & Event Behavior", () => {
       isDestroyed: false,
       view: {
         dom: tiptapDom,
+        focus: vi.fn(),
         nodeDOM: vi.fn().mockReturnValue(blockEl),
         domAtPos: vi.fn().mockReturnValue({ node: blockEl, offset: 0 }),
         state: {
@@ -112,7 +113,7 @@ describe("useBlockDrag Hook & Event Behavior", () => {
         data-scroll-container
         style={{ width: "800px", height: "600px", overflow: "auto" }}
       >
-        <div ref={rubberBandRef} style={{ display: "none" }} />
+        <div ref={rubberBandRef} style={{ display: "none" }}><div className="block-drag-marquee" /></div>
       </div>
     );
   }
@@ -302,7 +303,7 @@ describe("useBlockDrag Hook & Event Behavior", () => {
     expect(document.body.classList.contains("is-block-dragging")).toBe(false);
   });
 
-  it("invalidates cachedBlocks on scroll mid-drag and updates hit testing", () => {
+  it("uses the final movement even when pointer-up beats the next animation frame", () => {
     const block0 = createMockBlockElement();
     const block1 = document.createElement("p");
     block1.textContent = "Second paragraph";
@@ -340,6 +341,7 @@ describe("useBlockDrag Hook & Event Behavior", () => {
       isDestroyed: false,
       view: {
         dom: tiptapDom,
+        focus: vi.fn(),
         nodeDOM: vi.fn((pos: number) => (pos === 0 ? block0 : block1)),
         domAtPos: vi.fn((pos: number) => ({ node: pos === 0 ? block0 : block1, offset: 0 })),
         state: {
@@ -396,6 +398,7 @@ describe("useBlockDrag Hook & Event Behavior", () => {
 
     expect(document.body.classList.contains("is-block-dragging")).toBe(true);
 
+    expect(mockEditor.view.nodeDOM).not.toHaveBeenCalled();
     // Simulate scroll container scrolling by 100px mid-drag
     scrollEl.scrollTop = 100;
     act(() => {
@@ -418,6 +421,25 @@ describe("useBlockDrag Hook & Event Behavior", () => {
       window.dispatchEvent(new MouseEvent("pointerup"));
     });
     expect(document.body.classList.contains("is-block-dragging")).toBe(false);
+    expect(mockEditor.view.state.tr.setMeta).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ selectedPositions: [0, 20] })
+    );
+    expect(mockEditor.view.focus).toHaveBeenCalledOnce();
+  });
+
+  it("places the caret on a simple margin click without building the drag cache", () => {
+    const mockEditor = createMockEditor(createMockBlockElement());
+    const setTextSelection = vi.fn();
+    Object.assign(mockEditor.view, { focus: vi.fn(), posAtCoords: () => ({ pos: 4 }) });
+    Object.assign(mockEditor, { commands: { setTextSelection } });
+    let scroll!: HTMLDivElement;
+    act(() => root.render(<TestHarness mockEditor={mockEditor} onMount={s => { scroll = s; }} />));
+    act(() => {
+      scroll.dispatchEvent(new MouseEvent("pointerdown", { clientX: 20, clientY: 70, button: 0 }));
+      window.dispatchEvent(new MouseEvent("pointerup"));
+    });
+    expect(setTextSelection).toHaveBeenCalledWith(4);
+    expect(mockEditor.view.nodeDOM).not.toHaveBeenCalled();
   });
 
   it("computes hit testing on scroll mid-drag with ZERO block DOM reads (uses document-relative offsets)", () => {
@@ -461,7 +483,19 @@ describe("useBlockDrag Hook & Event Behavior", () => {
       scrollEl.dispatchEvent(pointerDownEvent);
     });
 
-    // At drag start, getBoundingClientRect was called once to measure document offsets
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => frames.push(cb));
+    // Trackpad momentum alone must not start a drag.
+    scrollEl.scrollTop = 10;
+    scrollEl.dispatchEvent(new Event("scroll"));
+    expect(frames).toHaveLength(0);
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 210, clientY: 70, buttons: 1 }));
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 212, clientY: 75, buttons: 1 }));
+    expect(frames).toHaveLength(1);
+    frames.shift()!(16);
+    expect(scrollEl.querySelectorAll(".block-drag-highlight")).toHaveLength(1);
+    expect(mockEditor.view.dispatch).not.toHaveBeenCalled();
+    expect(frames).toHaveLength(0);
     const callsAtStart = getBoundingClientRectSpy.mock.calls.length;
     expect(callsAtStart).toBeGreaterThan(0);
 
@@ -470,14 +504,82 @@ describe("useBlockDrag Hook & Event Behavior", () => {
     act(() => {
       scrollEl.dispatchEvent(new Event("scroll"));
     });
+    expect(frames).toHaveLength(1);
+    frames.shift()!(32);
+    expect(frames).toHaveLength(0);
 
     // Zero additional DOM reads on block elements during scroll!
     expect(getBoundingClientRectSpy.mock.calls.length).toBe(callsAtStart);
+    expect(scrollEl.querySelector(".block-drag-highlight")).toBeNull();
 
     // Clean up drag
     act(() => {
       window.dispatchEvent(new MouseEvent("pointerup"));
     });
+    expect(mockEditor.view.dispatch).toHaveBeenCalledOnce();
+    expect(mockEditor.view.state.tr.setMeta).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ selectedPositions: [0] })
+    );
+  });
+
+  it("keeps text selectable inside the actual text column at 60% zoom", () => {
+    const p = createMockBlockElement();
+    const mockEditor = createMockEditor(p);
+    const dom = mockEditor.view.dom;
+    dom.style.paddingInline = "100px";
+    dom.style.paddingLeft = "100px";
+    dom.style.paddingRight = "100px";
+    Object.defineProperty(dom, "offsetWidth", { value: 1200 });
+    let scroll!: HTMLDivElement;
+    act(() => root.render(<TestHarness mockEditor={mockEditor} onMount={s => { scroll = s; }} />));
+    scroll.appendChild(dom);
+    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 110, clientY: 65 });
+    p.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(false);
+    expect(document.body.classList.contains("is-block-dragging")).toBe(false);
+  });
+
+  it("includes nested list markers during preview and commits before a copy shortcut", () => {
+    const text = createMockBlockElement();
+    const mockEditor = createMockEditor(text);
+    const list = document.createElement("ul");
+    const item = document.createElement("li");
+    list.getBoundingClientRect = () => new DOMRect(36, 50, 464, 40);
+    mockEditor.view.dom.append(list);
+    list.append(item);
+    item.append(text);
+    let scroll!: HTMLDivElement;
+    act(() => root.render(<TestHarness mockEditor={mockEditor} onMount={s => { scroll = s; }} />));
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => frames.push(cb));
+    scroll.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 4, clientX: 10, clientY: 35 }));
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 4, clientX: 50, clientY: 80, buttons: 1 }));
+    frames.shift()!(16);
+    const highlight = scroll.querySelector<HTMLElement>(".block-drag-highlight")!;
+    expect(highlight.style.transform).toContain("28px");
+    expect(mockEditor.view.dispatch).not.toHaveBeenCalled();
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8, clientX: 50, clientY: 80 }));
+    expect(mockEditor.view.dispatch).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", metaKey: true }));
+    expect(mockEditor.view.state.tr.setMeta).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ selectedPositions: [0] })
+    );
+    expect(mockEditor.view.dispatch).toHaveBeenCalledOnce();
+    expect(scroll.querySelector(".block-drag-highlight")).toBeNull();
+  });
+
+  it("discards a pending drag if the document is replaced before release", () => {
+    const mockEditor = createMockEditor(createMockBlockElement());
+    let scroll!: HTMLDivElement;
+    act(() => root.render(<TestHarness mockEditor={mockEditor} onMount={s => { scroll = s; }} />));
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    scroll.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 3, clientX: 10, clientY: 30 }));
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 3, clientX: 180, clientY: 80, buttons: 1 }));
+    mockEditor.view.state.doc = { ...mockEditor.view.state.doc };
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 3, clientX: 180, clientY: 80 }));
+    expect(mockEditor.view.dispatch).not.toHaveBeenCalled();
+    expect(document.body.classList.contains("is-block-dragging")).toBe(false);
   });
 
   it("clicking above the first block focuses 'start' and clears block selection", () => {

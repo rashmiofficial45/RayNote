@@ -86,7 +86,7 @@ export function SwitchConflictModal({
           <button
             onClick={handleSaveAsNew}
             disabled={isSaving}
-            className="w-full flex items-center justify-between px-4 py-2.5 rounded-full bg-[var(--color-accent)] text-white text-xs font-semibold hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer shadow-sm"
+            className="w-full flex items-center justify-between px-4 py-2.5 rounded-full bg-[var(--color-accent)] text-white text-xs font-semibold hover:brightness-110 active:scale-[0.98] transition-[filter,scale,opacity] disabled:opacity-50 cursor-pointer shadow-sm"
           >
             <div className="flex items-center gap-2">
               <FilePlus size={15} />
@@ -97,7 +97,7 @@ export function SwitchConflictModal({
 
           <button
             onClick={handleCopy}
-            className="w-full flex items-center justify-between px-4 py-2.5 rounded-full bg-[var(--btn-liquid-bg)] hover:bg-[var(--btn-liquid-bg-hover)] text-xs font-medium text-[var(--text-primary)] border border-[var(--btn-liquid-border)] shadow-[var(--btn-liquid-shadow)] transition-all cursor-pointer"
+            className="w-full flex items-center justify-between px-4 py-2.5 rounded-full bg-[var(--btn-liquid-bg)] hover:bg-[var(--btn-liquid-bg-hover)] text-xs font-medium text-[var(--text-primary)] border border-[var(--btn-liquid-border)] shadow-[var(--btn-liquid-shadow)] transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-2">
               {copied ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
@@ -108,7 +108,7 @@ export function SwitchConflictModal({
 
           <button
             onClick={onDiscardAndSwitch}
-            className="w-full flex items-center justify-between px-4 py-2.5 rounded-full bg-red-500/10 hover:bg-red-500/20 text-xs font-medium text-red-500 border border-red-500/25 transition-all cursor-pointer"
+            className="w-full flex items-center justify-between px-4 py-2.5 rounded-full bg-red-500/10 hover:bg-red-500/20 text-xs font-medium text-red-500 border border-red-500/25 transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-2">
               <Trash2 size={15} />

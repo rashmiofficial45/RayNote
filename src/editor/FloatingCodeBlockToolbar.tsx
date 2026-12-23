@@ -203,42 +203,33 @@ export function FloatingCodeBlockToolbar({
     }
   }, [editor, isOpen, computePosition, getCursorCodeBlock]);
 
-  // Listen for editor updates (typing, deleting, formatting) and selection updates
+  // One transaction can emit both update and selectionUpdate. Measure once
+  // for it, even when the editor scrolls the cursor into view in the same frame.
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
-
-    editor.on("selectionUpdate", syncToolbar);
-    editor.on("update", syncToolbar);
-
-    return () => {
-      editor.off("selectionUpdate", syncToolbar);
-      editor.off("update", syncToolbar);
-    };
-  }, [editor, syncToolbar]);
-
-  // Listen for scroll & window resize
-  useEffect(() => {
     const container = scrollContainerRef.current;
-    if (!container) return;
-
-    let rafId: number | null = null;
-    const handleScrollOrResize = () => {
-      if (rafId !== null || !editor || editor.isDestroyed) return;
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null || editor.isDestroyed) return;
       if (!activeBlockRef.current && !hoveredPreRef.current &&
           !editor.state.selection.$from.parent.type.spec.code) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
+      frame = requestAnimationFrame(() => {
+        frame = null;
         syncToolbar();
       });
     };
 
-    container.addEventListener("scroll", handleScrollOrResize, { passive: true });
-    window.addEventListener("resize", handleScrollOrResize, { passive: true });
-
+    syncToolbar();
+    editor.on("selectionUpdate", schedule);
+    editor.on("update", schedule);
+    container?.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule, { passive: true });
     return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      container.removeEventListener("scroll", handleScrollOrResize);
-      window.removeEventListener("resize", handleScrollOrResize);
+      if (frame !== null) cancelAnimationFrame(frame);
+      editor.off("selectionUpdate", schedule);
+      editor.off("update", schedule);
+      container?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
     };
   }, [editor, scrollContainerRef, syncToolbar]);
 

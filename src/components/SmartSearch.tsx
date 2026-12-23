@@ -1,4 +1,5 @@
-import { nextMenuIndex, revealMenuItem } from "../lib/menuNavigation";
+import { nextMenuIndex } from "../lib/menuNavigation";
+import { usePickerSelection } from "./usePickerSelection";
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import {
   SearchResult,
@@ -52,13 +53,23 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
   notes,
 }) => {
   const [query, setQuery] = useState("");
-  // A pending query has no selectable rows. An empty array is a completed search.
-  const [rows, setResults] = useState<SearchResult[] | null>(cachedRecentNotes);
-  const results = rows ?? [];
   const trimmed = query.trim();
+  const [searchResults, setResults] = useState<SearchResult[] | null>(null);
+  // Render supplied summaries on the very first frame, without setting the
+  // same list again in an open effect and a query effect.
+  const [refresh, setRefresh] = useState<{ source?: NoteSummary[]; items: SearchResult[] } | null>(null);
+  const rows = useMemo(() => {
+    if (!isOpen) return null;
+    if (trimmed) return searchResults;
+    if (refresh && refresh.source === notes) return refresh.items;
+    return notes ? notes.slice(0, 30).map(noteToSearchResult) : cachedRecentNotes;
+  }, [isOpen, trimmed, searchResults, refresh, notes]);
+  const results = rows ?? [];
   const pendingEnter = useRef(false);
   const [searchError, setSearchError] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  // A post-save refresh can reorder recents after the user has started navigating.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIndex = Math.max(0, results.findIndex(row => row.id === selectedId));
   const [commandsConfig, setCommandsConfig] = useState<CommandRow[]>(getStoredCommandsConfig);
 
   useEffect(() => {
@@ -71,10 +82,8 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 
   const browseHotkey = getCommandHotkey(commandsConfig, "browse", "⌘P").hotkey;
 
-  const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const { listRef, inputRef, selectionFromPointer } = usePickerSelection(isOpen, selectedIndex, rows);
   const requestIdRef = useRef<number>(0);
-  const selectionFromPointer = useRef(false);
   const mousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const notesRef = useRef(notes);
   notesRef.current = notes;
@@ -85,45 +94,18 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
     // Invalidate the old request immediately, including the debounce window.
     requestIdRef.current++;
     pendingEnter.current = false;
-    setSelectedIndex(0);
-    setResults(value.trim() ? null : cachedRecentNotes);
+    setSelectedId(null);
+    setResults(null);
+    setRefresh(null);
   }
 
-  // Synchronously update recent notes when notes prop changes and query is empty
   useEffect(() => {
-    if (!isOpen || query.trim() !== "") return;
-    if (notes && notes.length > 0) {
-      const mapped = notes.slice(0, 30).map(noteToSearchResult);
-      setResults(mapped);
-      cachedRecentNotes = mapped;
-      setSelectedIndex(0);
-    } else if (notes && notes.length === 0) {
-      setResults([]);
-      cachedRecentNotes = [];
-      setSelectedIndex(0);
-    }
-  }, [isOpen, notes, query]);
-
-  // Focus input and reset query on modal open with instant 0ms note list
-  useEffect(() => {
-    if (isOpen) {
-      setQuery("");
-      setSelectedIndex(0);
-      if (notes && notes.length > 0) {
-        setResults(notes.slice(0, 30).map(noteToSearchResult));
-      } else if (cachedRecentNotes.length > 0) {
-        setResults(cachedRecentNotes);
-      }
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-    } else {
-      // Cancel/ignore in-flight searches when palette closes
+    if (!isOpen) {
       pendingEnter.current = false;
-      requestIdRef.current++;
       setQuery("");
-      setResults(cachedRecentNotes);
+      setSelectedId(null);
+      setResults(null);
+      setRefresh(null);
     }
   }, [isOpen]);
 
@@ -139,25 +121,16 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 
     // Empty query -> show notes or cached recent documents immediately
     if (!trimmed) {
-      const currentNotes = notesRef.current;
-      if (currentNotes && currentNotes.length > 0) {
-        const mapped = currentNotes.slice(0, 30).map(noteToSearchResult);
-        setResults(mapped);
-        cachedRecentNotes = mapped;
-        setSelectedIndex(0);
-      } else if (cachedRecentNotes.length > 0) {
-        setResults(cachedRecentNotes);
-        setSelectedIndex(0);
-      }
       flushEditorNow().then(() => flushSaveQueue()).then(async () => {
         if (requestIdRef.current !== reqId) return;
         const summaries = onRefreshRecents ? await getRecentNotes(30) : undefined;
         const fresh = summaries ? summaries.map(noteToSearchResult) : await getRecentSearchResults(30);
         if (requestIdRef.current !== reqId) return;
-        if (summaries) onRefreshRecents?.(summaries);
         cachedRecentNotes = fresh;
-        setResults(fresh);
-        setSelectedIndex(0);
+        if (summaries) onRefreshRecents?.(summaries);
+        // The app owns the list when it supplies both props. Standalone
+        // pickers keep their own response until new summaries arrive.
+        if (!summaries || !notesRef.current) setRefresh({ source: notesRef.current, items: fresh });
       }).catch(console.error);
       return;
     }
@@ -168,7 +141,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
         .then((res) => {
           if (requestIdRef.current === reqId) {
             setResults(res.slice(0, 30));
-            setSelectedIndex(0);
+            setSelectedId(null);
           }
         })
         .catch((err) => {
@@ -176,24 +149,13 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
           if (requestIdRef.current === reqId) {
             setResults([]);
             setSearchError(true);
-            setSelectedIndex(0);
+            setSelectedId(null);
           }
         });
     }, 10);
 
     return () => clearTimeout(timer);
   }, [trimmed, isOpen]);
-
-  // Hover updates the highlight without moving the list under the pointer.
-  useLayoutEffect(() => {
-    const pointer = selectionFromPointer.current;
-    selectionFromPointer.current = false;
-    const list = listRef.current;
-    if (!list) return;
-    const row = list.querySelector<HTMLElement>(`[data-index="${selectedIndex}"]`);
-    revealMenuItem(list, row, 0,
-      pointer ? "hover" : selectedIndex === 0 ? "first" : undefined);
-  }, [selectedIndex, results]);
 
   const handleSelectCurrent = useCallback(
     (index: number) => {
@@ -230,22 +192,16 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
       controls[(index + (e.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
       return;
     }
-    if (e.key === "ArrowDown") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const direction = e.key === "ArrowDown" ? 1 : -1;
       const { repeat } = e;
       e.preventDefault();
       e.stopPropagation();
       if (results.length > 0) {
-        setSelectedIndex((prev) => nextMenuIndex(prev, results.length, 1, repeat));
-      }
-      return;
-    }
-
-    if (e.key === "ArrowUp") {
-      const { repeat } = e;
-      e.preventDefault();
-      e.stopPropagation();
-      if (results.length > 0) {
-        setSelectedIndex((prev) => nextMenuIndex(prev, results.length, -1, repeat));
+        setSelectedId(id => {
+          const index = Math.max(0, results.findIndex(row => row.id === id));
+          return results[nextMenuIndex(index, results.length, direction, repeat)].id;
+        });
       }
       return;
     }
@@ -276,7 +232,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
       mousePosRef.current = { x: e.clientX, y: e.clientY };
       if (selectedIndex !== index) {
         selectionFromPointer.current = true;
-        setSelectedIndex(index);
+        setSelectedId(results[index].id);
       }
     }
   };
@@ -307,7 +263,6 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
             value={query}
             onChange={(e) => changeQuery(e.target.value)}
             placeholder="Search notes…"
-            autoFocus
             spellCheck={false}
           />
 

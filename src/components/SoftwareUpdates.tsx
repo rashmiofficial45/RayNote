@@ -140,7 +140,7 @@ export function SoftwareUpdates({
           <div className="settings-update-track">
             <progress className="sr-only" aria-label="Update download progress" max={100} value={percent ?? undefined} />
             <div aria-hidden="true" className={percent == null ? "is-waiting" : undefined}
-              style={percent == null ? undefined : { width: `${percent}%` }} />
+              style={percent == null ? undefined : { transform: `translateX(${percent - 100}%)` }} />
           </div>
         </div>
       )}
