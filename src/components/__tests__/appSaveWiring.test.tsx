@@ -43,9 +43,13 @@ describe("App onUpdate Save Wiring & IPC Invariants", () => {
     root = createRoot(container);
   });
 
-  afterEach(() => {
-    act(() => {
+  afterEach(async () => {
+    // Let the final save settle and TipTap destroy the editor before switching
+    // clocks. Otherwise a failed save can schedule a real retry in the next test.
+    await act(async () => {
       root.unmount();
+      await flushSaveQueue();
+      await vi.advanceTimersByTimeAsync(5);
     });
     container.remove();
     vi.clearAllTimers();
