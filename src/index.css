@@ -3585,7 +3585,8 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 .search-match.search-match-active {
   background-color: #eab308 !important;
   color: #000000 !important;
-  font-weight: 600;
+  /* Emphasize the current hit without rewrapping text as it moves. */
+  -webkit-text-stroke: 0.025em currentColor;
   box-shadow: 2px 0 #eab308, -2px 0 #eab308;
 }
 
@@ -3678,6 +3679,7 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
 }
 
 .find-bar-counter {
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   padding: 1px 6px;
   background: var(--btn-liquid-bg);

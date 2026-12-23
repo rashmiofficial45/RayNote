@@ -184,6 +184,11 @@ describe("Smart Search - Multi-Tier Relevance Ranking", () => {
 });
 
 describe("Smart Search - Text Highlighting", () => {
+  it("highlights adjacent occurrences without losing every second match", () => {
+    const segments = getHighlightedSegments("CatcatCAT", "cat");
+    expect(segments.filter(s => s.isMatch).map(s => s.text)).toEqual(["Cat", "cat", "CAT"]);
+  });
+
   it("highlights query terms accurately", () => {
     const segments = getHighlightedSegments(
       "Feature Audit & Performance Roadmap",

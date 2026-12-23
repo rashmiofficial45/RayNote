@@ -268,13 +268,25 @@ export interface HighlightSegment {
   isMatch: boolean;
 }
 
+// Share one normalized pattern across every title and snippet in a result page.
+export function createHighlightPattern(rawQuery: string): RegExp | null {
+  const tokens = tokenizeQuery(normalizeQuery(rawQuery)).filter(t => t.length >= 2);
+  if (!tokens.length) return null;
+  // Create regex pattern escaping special characters
+  const escapedTokens = tokens
+    .sort((a, b) => b.length - a.length)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+
+  return new RegExp(`(${escapedTokens.join("|")})`, "i");
+}
+
 /**
  * Parses text and query into highlighted segments.
  * Supports SQLite FTS5 '==keyword==' markers as well as direct query word matching.
  */
 export function getHighlightedSegments(
   text: string,
-  rawQuery: string
+  query: string | RegExp | null
 ): HighlightSegment[] {
   if (!text) return [];
 
@@ -298,25 +310,13 @@ export function getHighlightedSegments(
     return segments;
   }
 
-  const normQuery = normalizeQuery(rawQuery);
-  const tokens = tokenizeQuery(normQuery).filter((t) => t.length >= 2);
+  const pattern = typeof query === "string" ? createHighlightPattern(query) : query;
+  if (!pattern) return [{ text, isMatch: false }];
 
-  if (tokens.length === 0) {
-    return [{ text, isMatch: false }];
-  }
-
-  // Create regex pattern escaping special characters
-  const escapedTokens = tokens
-    .sort((a, b) => b.length - a.length)
-    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-
-  const regex = new RegExp(`(${escapedTokens.join("|")})`, "gi");
-  const parts = text.split(regex);
-
-  return parts
-    .filter((p) => p.length > 0)
-    .map((p) => ({
-      text: p,
-      isMatch: regex.test(p),
-    }));
+  // Captures have odd indices, including adjacent matches separated by "".
+  const segments: HighlightSegment[] = [];
+  text.split(pattern).forEach((part, i) => {
+    if (part) segments.push({ text: part, isMatch: i % 2 === 1 });
+  });
+  return segments;
 }

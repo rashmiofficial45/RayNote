@@ -18,6 +18,14 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
   const searchInputRef = useRef<HTMLInputElement>(null);
   const findBarRef = useRef<HTMLDivElement>(null);
   const selectQueryOnOpen = useRef<string | null>(null);
+  const movingViewport = useRef<HTMLElement | null>(null);
+
+  function stopScroll() {
+    const viewport = movingViewport.current;
+    if (!viewport) return;
+    movingViewport.current = null;
+    viewport.scrollTo({ top: viewport.scrollTop, behavior: "instant" });
+  }
 
   // Subscribed via useEditorState so match count and current index update automatically on doc edits & rescans
   const searchState = useEditorState({
@@ -57,6 +65,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
     // Find owns the active text range. Do not leave blocks selected behind
     // the match, where Delete or Cut would otherwise target whole paragraphs.
     editor?.chain().clearBlockSelection().setSearchTerm(effectiveQuery, { rememberSelection: true }).run();
+    return stopScroll;
   }, [isOpen, editor]);
 
   useLayoutEffect(() => {
@@ -67,7 +76,8 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
     }
   }, [isOpen, editor, query]);
 
-  const revealCurrentMatch = () => {
+  const revealCurrentMatch = (navigate = false) => {
+    stopScroll();
     if (!editor) return;
     // ProseMirror ignores scrollIntoView while the search input owns DOM focus.
     const search = (editor.storage as { search?: SearchStorage }).search;
@@ -83,8 +93,28 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
     if (bottom <= top) return;
 
     const target = editor.view.coordsAtPos(match.from);
+    // Code and tables have their own horizontal scrollers. Keep the selected
+    // text visible without moving the page or stealing focus from Find.
+    const node = editor.view.domAtPos(match.from).node;
+    const element = node instanceof Element ? node : node.parentElement;
+    const block = element?.closest<HTMLElement>("pre, .tableWrapper");
+    if (block && block.scrollWidth > block.clientWidth) {
+      const rect = block.getBoundingClientRect();
+      if (rect.width && (target.left < rect.left + 8 || target.right > rect.right - 8)) {
+        block.scrollLeft += (target.left - rect.left - rect.width / 2) * block.offsetWidth / rect.width;
+      }
+    }
     if (target.top < top || target.bottom > bottom) {
-      viewport.scrollTop += (target.top + target.bottom - top - bottom) / 2;
+      const delta = (target.top + target.bottom - top - bottom) / 2;
+      // Let WebKit animate nearby steps. Long jumps, typing and Reduce Motion
+      // go straight to the match without scrolling through unrelated pages.
+      if (navigate && Math.abs(delta) <= viewport.clientHeight &&
+          !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        movingViewport.current = viewport;
+        viewport.scrollTo({ top: viewport.scrollTop + delta, behavior: "smooth" });
+      } else {
+        viewport.scrollTop += delta;
+      }
     }
   };
 
@@ -99,7 +129,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
     const moved = direction === "next"
       ? editor.commands.nextSearchResult()
       : editor.commands.previousSearchResult();
-    if (moved) revealCurrentMatch();
+    if (moved) revealCurrentMatch(true);
   };
   const handleNext = () => navigateMatch("next");
   const handlePrevious = () => navigateMatch("previous");
@@ -115,6 +145,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
   };
 
   const handleClose = () => {
+    stopScroll();
     if (editor) {
       editor.commands.clearSearch();
       editor.commands.focus();
@@ -123,11 +154,12 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       handleClose();
-    } else if (e.key === "Enter" && e.target === searchInputRef.current && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Enter" && e.target === searchInputRef.current) {
       e.preventDefault();
       if (e.shiftKey) {
         handlePrevious();
@@ -206,7 +238,7 @@ export function FindBar({ isOpen, onClose, editor, readOnly = false }: FindBarPr
             value={replacement}
             onChange={(e) => setReplacement(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                 e.preventDefault();
                 e.stopPropagation();
                 handleReplaceCurrent();

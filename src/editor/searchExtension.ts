@@ -1,6 +1,6 @@
 import { Extension, CommandProps } from "@tiptap/react";
 import { Plugin, PluginKey, TextSelection, type SelectionBookmark } from "@tiptap/pm/state";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { Fragment, Node as ProseMirrorNode, type Slice } from "@tiptap/pm/model";
 import { ReplaceStep, StepMap } from "@tiptap/pm/transform";
 import { closeHistory } from "@tiptap/pm/history";
@@ -36,9 +36,25 @@ export interface SearchStorage {
   matchedDoc: ProseMirrorNode | null;
 }
 
+function firstAtOrAfter(lo: number, hi: number, pos: number, position: (index: number) => number) {
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (position(mid) < pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Matches are in document order, including when a hit crosses multiple marks.
+function lowerBound(results: SearchMatch[], pos: number) {
+  return firstAtOrAfter(0, results.length, pos, i => results[i].from);
+}
+
 function activeIndex(results: SearchMatch[], active: SearchMatch | null) {
   if (!active) return -1;
-  return results.findIndex(hit => hit.from === active.from && hit.to === active.to);
+  const index = lowerBound(results, active.from);
+  const hit = results[index];
+  return hit?.from === active.from && hit.to === active.to ? index : -1;
 }
 
 export const searchPluginKey = new PluginKey("searchPlugin");
@@ -47,6 +63,45 @@ function highlight({ from, to }: SearchMatch, active: boolean) {
   return Decoration.inline(from, to, {
     class: active ? "search-match search-match-active" : "search-match",
   });
+}
+
+// One span per hit can turn a single letter into thousands of DOM mutations.
+// Only the paint window is bounded. Selection, counts and Replace All always
+// operate on the complete set of matches.
+const FULL_HIGHLIGHT_LIMIT = 300;
+const OVERSCAN = 48;
+
+function visibleHits(view: EditorView, viewport: HTMLElement, results: SearchMatch[]) {
+  const box = viewport.getBoundingClientRect();
+  const content = view.dom.getBoundingClientRect();
+  const top = Math.max(box.top, content.top);
+  const bottom = Math.min(box.bottom, content.bottom);
+  if (bottom <= top || content.width < 2) return null;
+  // Sample inside the text column. A hit in the padding resolves to the
+  // beginning/end of the entire block, even for a book-length paragraph.
+  const left = (content.left + content.right) / 2;
+  const start = view.posAtCoords({ left, top: top + 1 });
+  const end = view.posAtCoords({ left, top: bottom - 1 });
+  if (!start || !end) return null;
+  // Include a match that starts above the first visible line.
+  const first = Math.max(0, lowerBound(results, Math.min(start.pos, end.pos)) - 1);
+  const last = lowerBound(results, Math.max(start.pos, end.pos) + 1);
+  // A single unwrapped code line may span thousands of screen widths.
+  // The points above/below it resolve to the ends of the entire line.
+  if (last - first > FULL_HIGHLIGHT_LIMIT) {
+    const a = view.coordsAtPos(results[first].from);
+    const b = view.coordsAtPos(results[last - 1].from);
+    if (a.top === b.top && b.left - a.left > content.width) {
+      // WebKit hit-testing can snap to the end of very long text nodes.
+      // Search by the measured x positions of the hits instead.
+      const x = (i: number) => view.coordsAtPos(results[i].from).left;
+      return {
+        first: firstAtOrAfter(first, last, box.left, x),
+        end: firstAtOrAfter(first, last, box.right, x),
+      };
+    }
+  }
+  return { first, end: last };
 }
 
 export const SearchExtension = Extension.create<Record<string, never>, SearchStorage>({
@@ -64,6 +119,10 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
   },
 
   addCommands() {
+    // Reuse offsets only for this exact immutable document and search term.
+    // During the edit debounce or a command chain the document may differ.
+    const currentResults = (doc: ProseMirrorNode) => this.storage.matchedDoc === doc
+      ? this.storage.results : findMatches(doc, this.storage.searchTerm);
     const update = (tr: CommandProps["tr"], results: SearchMatch[], index: number, replacement = false) => {
       // A command chain may have already changed the query, document or index.
       // Only patch a set that is known to describe the same results.
@@ -78,11 +137,19 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
         tr.setSelection(TextSelection.create(tr.doc, match.from, match.to));
         tr.scrollIntoView();
       }
-      tr.setMeta(searchPluginKey, { update: true, replacement, previousIndex });
+      // Read the current viewport before modifying the DOM, so the first
+      // paint doesn't need a second round of decoration and layout work.
+      let visible;
+      if (previousIndex === undefined && results.length > FULL_HIGHLIGHT_LIMIT &&
+          !tr.docChanged && !this.editor.isDestroyed) {
+        const view = this.editor.view;
+        const viewport = view.dom.closest<HTMLElement>("[data-scroll-container]");
+        if (viewport && view.state.doc === tr.doc) visible = visibleHits(view, viewport, results);
+      }
+      tr.setMeta(searchPluginKey, { update: true, replacement, previousIndex, visible });
     };
     const navigate = (step: number) => ({ tr, dispatch }: CommandProps) => {
-      const results = this.storage.matchedDoc === tr.doc
-        ? this.storage.results : findMatches(tr.doc, this.storage.searchTerm);
+      const results = currentResults(tr.doc);
       if (!results.length) return false;
       if (dispatch) {
         const index = (this.storage.currentIndex + step + results.length) % results.length;
@@ -94,12 +161,11 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       setSearchTerm: (term: string, options) => ({ tr, dispatch }: CommandProps) => {
         if (dispatch) {
           if (options?.rememberSelection) this.storage.selectionBeforeFind = tr.selection.getBookmark();
+          const results = term === this.storage.searchTerm ? currentResults(tr.doc) : findMatches(tr.doc, term);
           this.storage.searchTerm = term;
-          const results = findMatches(tr.doc, term);
           const selected = options?.rememberSelection && !tr.selection.empty
-            ? results.findIndex(hit => hit.from >= tr.selection.from && hit.to <= tr.selection.to)
-            : -1;
-          update(tr, results, Math.max(0, selected));
+            ? lowerBound(results, tr.selection.from) : 0;
+          update(tr, results, results[selected]?.to <= tr.selection.to ? selected : 0);
         }
         return true;
       },
@@ -120,7 +186,7 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
       },
       replaceCurrentResult: (replacement: string) => ({ tr, dispatch }: CommandProps) => {
         // The view's rescan is debounced while typing; destructive commands must use fresh offsets.
-        const results = findMatches(tr.doc, this.storage.searchTerm);
+        const results = currentResults(tr.doc);
         const index = activeIndex(results, this.storage.activeMatch);
         // The highlighted occurrence may have been removed during the debounce.
         // Never silently substitute a neighbouring occurrence at the old index.
@@ -131,13 +197,12 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
           tr.insertText(replacement, match.from, match.to);
           const remaining = findMatches(tr.doc, this.storage.searchTerm);
           // The replacement can itself match. Advance beyond it before wrapping.
-          const next = remaining.findIndex(hit => hit.from >= match.from + replacement.length);
-          update(tr, remaining, Math.max(0, next), true);
+          update(tr, remaining, lowerBound(remaining, match.from + replacement.length), true);
         }
         return true;
       },
       replaceAllResults: (replacement: string) => ({ tr, dispatch }: CommandProps) => {
-        const results = findMatches(tr.doc, this.storage.searchTerm);
+        const results = currentResults(tr.doc);
         if (!results.length) return false;
         if (dispatch) {
           closeHistory(tr);
@@ -159,6 +224,8 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
 
   addProseMirrorPlugins() {
     const extension = this;
+    let painted = { first: 0, end: 0 };
+    const inWindow = (index: number) => index >= painted.first && index < painted.end;
     return [
       new Plugin({
         key: searchPluginKey,
@@ -214,22 +281,74 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
                 if (meta.previousIndex === currentIndex) return oldSet;
                 const previous = results[meta.previousIndex];
                 const current = results[currentIndex];
-                return oldSet
-                  .remove([highlight(previous, true), highlight(current, false)])
-                  .add(newState.doc, [highlight(previous, false), highlight(current, true)]);
+                const remove = [highlight(previous, true)];
+                const add = [highlight(current, true)];
+                if (inWindow(currentIndex)) remove.push(highlight(current, false));
+                if (inWindow(meta.previousIndex)) add.push(highlight(previous, false));
+                return oldSet.remove(remove).add(newState.doc, add);
               }
-              return DecorationSet.create(newState.doc, results.map((match, idx) =>
-                highlight(match, idx === currentIndex)));
+              const range = meta.visible ?? { first: currentIndex, end: currentIndex + 1 };
+              painted = results.length <= FULL_HIGHLIGHT_LIMIT
+                ? { first: 0, end: results.length }
+                : { first: Math.max(0, range.first - OVERSCAN), end: Math.min(results.length, range.end + OVERSCAN) };
+              const decorations = [];
+              for (let i = painted.first; i < painted.end; i++) {
+                decorations.push(highlight(results[i], i === currentIndex));
+              }
+              if (!inWindow(currentIndex)) decorations.push(highlight(results[currentIndex], true));
+              return DecorationSet.create(newState.doc, decorations);
             }
 
             return oldSet;
           },
         },
-        view() {
+        view(view) {
           let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+          let viewport: HTMLElement | null = null;
+          let resize: ResizeObserver | undefined;
+          let frame = 0;
+          let lastResults: SearchMatch[] | null = null;
+          const schedule = () => {
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              const { results, matchedDoc } = extension.storage;
+              if (!viewport || view.isDestroyed || matchedDoc !== view.state.doc) return;
+              const visible = visibleHits(view, viewport, results);
+              if (!visible || (visible.first >= painted.first && visible.end <= painted.end)) return;
+              view.dispatch(view.state.tr.setMeta(searchPluginKey, { update: true, visible }));
+            });
+          };
+          const stop = () => {
+            viewport?.removeEventListener("scroll", schedule, true);
+            resize?.disconnect();
+            if (frame) cancelAnimationFrame(frame);
+            frame = 0;
+            viewport = null;
+            lastResults = null;
+          };
 
           return {
             update(view, prevState) {
+              const { results } = extension.storage;
+              if (results.length <= FULL_HIGHLIGHT_LIMIT) {
+                if (viewport) stop();
+              } else if (results !== lastResults) {
+                // EditorContent is mounted after plugin creation.
+                if (!viewport) {
+                  viewport = view.dom.closest("[data-scroll-container]");
+                  viewport?.addEventListener("scroll", schedule, { passive: true, capture: true });
+                  if (viewport && typeof ResizeObserver !== "undefined") {
+                    resize = new ResizeObserver(schedule);
+                    resize.observe(viewport);
+                    resize.observe(view.dom);
+                  }
+                }
+                if (viewport) {
+                  lastResults = results;
+                  schedule();
+                }
+              }
               const term = extension.storage.searchTerm;
               if (!term || !term.trim() || extension.storage.matchedDoc === view.state.doc) {
                 if (debounceTimer) {
@@ -263,6 +382,7 @@ export const SearchExtension = Extension.create<Record<string, never>, SearchSto
               }
             },
             destroy() {
+              stop();
               if (debounceTimer) {
                 clearTimeout(debounceTimer);
                 debounceTimer = null;
@@ -355,26 +475,31 @@ function findMatches(doc: ProseMirrorNode, term: string): SearchMatch[] {
     if (!node.isTextblock) return;
     // Diagram source is edited through its own controls and is normally hidden.
     if (node.type.name === "codeBlock" && isMermaidLanguage(node.attrs.language)) return false;
+    if (node.childCount === 1 && node.firstChild?.isText) {
+      collect(node.firstChild.text!, pos + 1);
+      return false;
+    }
     let text = "";
     let start = pos + 1;
-    const collect = () => {
-      pattern.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = pattern.exec(text))) {
-        matches.push({ from: start + match.index, to: start + match.index + match[0].length });
-      }
-      text = "";
-    };
     node.forEach((child, offset) => {
       if (child.isText) {
         if (!text) start = pos + 1 + offset;
         text += child.text;
       } else {
-        collect();
+        if (text) collect(text, start);
+        text = "";
       }
     });
-    collect();
+    if (text) collect(text, start);
     return false;
   });
   return matches;
+
+  function collect(text: string, start: number) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text))) {
+      matches.push({ from: start + match.index, to: start + pattern.lastIndex });
+    }
+  }
 }

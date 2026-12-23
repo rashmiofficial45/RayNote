@@ -10,7 +10,7 @@ import {
   flushEditorNow,
   flushSaveQueue,
 } from "../lib/db";
-import { getHighlightedSegments } from "../lib/searchRanking";
+import { createHighlightPattern, getHighlightedSegments } from "../lib/searchRanking";
 import { Search, FileText, Pin, X } from "lucide-react";
 import { listenToSettingsSync } from "../lib/settingsSync";
 import {
@@ -45,6 +45,12 @@ const noteToSearchResult = (n: NoteSummary): SearchResult => ({
   is_pinned: n.is_pinned,
 });
 
+interface SearchPage {
+  query: string;
+  items: SearchResult[];
+  failed?: boolean;
+}
+
 export const SmartSearch: React.FC<SmartSearchProps> = ({
   isOpen,
   onClose,
@@ -54,19 +60,24 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const trimmed = query.trim();
-  const [searchResults, setResults] = useState<SearchResult[] | null>(null);
+  // Keep the last ranked page and its highlights together while a newer
+  // query is in flight. Never open a note from that out-of-date page.
+  const [page, setPage] = useState<SearchPage | null>(null);
+  const displayedQuery = page?.query ?? "";
+  const pattern = useMemo(() => createHighlightPattern(displayedQuery), [displayedQuery]);
+  // A quick backspace may restore the previous text before the new request returns.
+  const [pending, setPending] = useState(false);
   // Render supplied summaries on the very first frame, without setting the
   // same list again in an open effect and a query effect.
   const [refresh, setRefresh] = useState<{ source?: NoteSummary[]; items: SearchResult[] } | null>(null);
-  const rows = useMemo(() => {
-    if (!isOpen) return null;
-    if (trimmed) return searchResults;
+  const results = useMemo(() => {
+    if (!isOpen) return [];
+    if (page) return page.items;
     if (refresh && refresh.source === notes) return refresh.items;
     return notes ? notes.slice(0, 30).map(noteToSearchResult) : cachedRecentNotes;
-  }, [isOpen, trimmed, searchResults, refresh, notes]);
-  const results = rows ?? [];
+  }, [isOpen, page, refresh, notes]);
   const pendingEnter = useRef(false);
-  const [searchError, setSearchError] = useState(false);
+  const pendingMoves = useRef<{ direction: -1 | 1; repeat: boolean }[]>([]);
   // A post-save refresh can reorder recents after the user has started navigating.
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIndex = Math.max(0, results.findIndex(row => row.id === selectedId));
@@ -82,7 +93,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 
   const browseHotkey = getCommandHotkey(commandsConfig, "browse", "⌘P").hotkey;
 
-  const { listRef, inputRef, selectionFromPointer } = usePickerSelection(isOpen, selectedIndex, rows);
+  const { listRef, inputRef, selectionFromPointer } = usePickerSelection(isOpen, selectedIndex, results);
   const requestIdRef = useRef<number>(0);
   const mousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const notesRef = useRef(notes);
@@ -90,33 +101,34 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 
   function changeQuery(value: string) {
     setQuery(value);
-    if (value.trim() === trimmed) return;
+    const next = value.trim();
+    if (next === trimmed) return;
     // Invalidate the old request immediately, including the debounce window.
     requestIdRef.current++;
     pendingEnter.current = false;
-    setSelectedId(null);
-    setResults(null);
-    setRefresh(null);
+    pendingMoves.current = [];
+    setPending(Boolean(next));
+    if (!next) {
+      setSelectedId(null);
+      setPage(null);
+    }
   }
 
   useEffect(() => {
     if (!isOpen) {
       pendingEnter.current = false;
+      pendingMoves.current = [];
+      setPending(false);
       setQuery("");
       setSelectedId(null);
-      setResults(null);
+      setPage(null);
       setRefresh(null);
     }
   }, [isOpen]);
 
-  // Real-time query execution with 0ms instant local match + fast FTS5 backend
   useEffect(() => {
-    if (!isOpen) {
-      requestIdRef.current++;
-      return;
-    }
+    if (!isOpen) return;
 
-    setSearchError(false);
     const reqId = ++requestIdRef.current;
 
     // Empty query -> show notes or cached recent documents immediately
@@ -132,33 +144,37 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
         // pickers keep their own response until new summaries arrive.
         if (!summaries || !notesRef.current) setRefresh({ source: notesRef.current, items: fresh });
       }).catch(console.error);
-      return;
+      return () => { requestIdRef.current++; };
     }
 
-    // 10ms low-latency debounce: fast backend query across deep SQLite full-text content
+    // Group edits within roughly one frame before crossing the IPC boundary.
     const timer = setTimeout(() => {
+      if (requestIdRef.current !== reqId) return;
       searchDocuments(trimmed, 30)
         .then((res) => {
-          if (requestIdRef.current === reqId) {
-            setResults(res.slice(0, 30));
-            setSelectedId(null);
-          }
+          if (requestIdRef.current !== reqId) return;
+          setPage({ query: trimmed, items: res.slice(0, 30) });
+          setPending(false);
+          setSelectedId(null);
         })
         .catch((err) => {
+          if (requestIdRef.current !== reqId) return;
           console.error("Search error:", err);
-          if (requestIdRef.current === reqId) {
-            setResults([]);
-            setSearchError(true);
-            setSelectedId(null);
-          }
+          setPage({ query: trimmed, items: [], failed: true });
+          setPending(false);
+          setSelectedId(null);
         });
-    }, 10);
+    }, 20);
 
-    return () => clearTimeout(timer);
+    return () => {
+      requestIdRef.current++;
+      clearTimeout(timer);
+    };
   }, [trimmed, isOpen]);
 
   const handleSelectCurrent = useCallback(
     (index: number) => {
+      if (pending) return;
       const item = results[index];
       if (item) {
         const summary: NoteSummary = {
@@ -173,16 +189,25 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
         onClose();
       }
     },
-    [results, onSelectNote, onClose]
+    [pending, results, onSelectNote, onClose]
   );
 
   useLayoutEffect(() => {
-    if (!isOpen || rows === null || !pendingEnter.current) return;
+    // An arrow key can still arrive between the IPC reply and React committing
+    // the new rows. Consume those moves only once that ranking is on screen.
+    if (!isOpen || pending || !page) return;
+    const index = pendingMoves.current.reduce(
+      (i, { direction, repeat }) => nextMenuIndex(i, results.length, direction, repeat), 0
+    );
+    pendingMoves.current = [];
+    if (index) setSelectedId(results[index].id);
+    if (!pendingEnter.current) return;
     pendingEnter.current = false;
-    if (rows.length) handleSelectCurrent(0);
-  }, [isOpen, rows, handleSelectCurrent]);
+    handleSelectCurrent(index);
+  }, [isOpen, pending, page, results, handleSelectCurrent]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "Tab") {
       const modal = inputRef.current?.closest('.smart-search-modal');
       const controls = Array.from(modal?.querySelectorAll<HTMLElement>('input, button:not([disabled])') || []);
@@ -197,7 +222,9 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
       const { repeat } = e;
       e.preventDefault();
       e.stopPropagation();
-      if (results.length > 0) {
+      if (pending) {
+        if (!pendingEnter.current) pendingMoves.current.push({ direction, repeat });
+      } else if (results.length > 0) {
         setSelectedId(id => {
           const index = Math.max(0, results.findIndex(row => row.id === id));
           return results[nextMenuIndex(index, results.length, direction, repeat)].id;
@@ -207,10 +234,10 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
     }
 
     if (e.key === "Enter") {
-      if (e.nativeEvent.isComposing || e.target instanceof HTMLButtonElement) return;
+      if (e.target instanceof HTMLButtonElement) return;
       e.preventDefault();
       e.stopPropagation();
-      if (rows === null) pendingEnter.current = true;
+      if (pending) pendingEnter.current = true;
       else handleSelectCurrent(selectedIndex);
       return;
     }
@@ -225,6 +252,7 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
 
   // Only update selection on deliberate mouse movement, never while stationary
   const handleItemMouseMove = (index: number, e: React.MouseEvent) => {
+    if (pending) return;
     if (
       e.clientX !== mousePosRef.current.x ||
       e.clientY !== mousePosRef.current.y
@@ -288,10 +316,8 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
         </div>
 
         {/* Minimalist Results List (Strict single-item highlight) */}
-        <div className="smart-search-list" ref={listRef} role="listbox" aria-busy={rows === null}>
-          {rows === null ? (
-            <div className="smart-search-empty" role="status">Searching…</div>
-          ) : results.length > 0 ? (
+        <div className="smart-search-list" ref={listRef} role="listbox" aria-busy={pending}>
+          {results.length > 0 ? (
             results.map((item, index) => {
               const isSelected = index === selectedIndex;
 
@@ -300,38 +326,21 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
                   key={item.id}
                   data-index={index}
                   role="option"
+                  aria-disabled={pending}
                   aria-selected={isSelected}
                   className={`smart-search-item ${isSelected ? "is-selected" : ""}`}
                   onClick={() => handleSelectCurrent(index)}
                   onMouseMove={(e) => handleItemMouseMove(index, e)}
                 >
-                  <div className="smart-search-item-icon">
-                    {item.is_pinned ? (
-                      <Pin size={13} className="smart-search-pin-icon" />
-                    ) : (
-                      <FileText size={13} />
-                    )}
-                  </div>
-
-                  <div className="smart-search-item-body">
-                    <span className="smart-search-item-title">
-                      <HighlightText text={item.title || "Untitled"} query={query} />
-                    </span>
-
-                    {item.snippet && (
-                      <span className="smart-search-item-snippet">
-                        <HighlightText text={item.snippet} query={query} />
-                      </span>
-                    )}
-                  </div>
+                  <SearchRowContent item={item} pattern={pattern} />
                 </div>
               );
             })
-          ) : query.trim() !== "" ? (
+          ) : page ? (
             <div className="smart-search-empty">
-              <div className="smart-search-empty-title">{searchError ? "Search unavailable" : "No notes found"}</div>
+              <div className="smart-search-empty-title">{page.failed ? "Search unavailable" : "No notes found"}</div>
               <div className="smart-search-empty-desc">
-                {searchError ? "Please try your search again." : <>No matching documents for &ldquo;{query}&rdquo;</>}
+                {page.failed ? "Please try your search again." : <>No matching documents for &ldquo;{displayedQuery}&rdquo;</>}
               </div>
             </div>
           ) : (
@@ -347,28 +356,32 @@ export const SmartSearch: React.FC<SmartSearchProps> = ({
   );
 };
 
-/**
- * Fast memoized highlight component
- */
-const HighlightText: React.FC<{ text: string; query: string }> = React.memo(
-  ({ text, query }) => {
-    const segments = useMemo(
-      () => getHighlightedSegments(text, query),
-      [text, query]
-    );
+// Reuse the same icon elements when a new ranking only changes highlights.
+const pinIcon = <Pin size={13} className="smart-search-pin-icon" />;
+const noteIcon = <FileText size={13} />;
 
-    return (
-      <>
-        {segments.map((seg, idx) =>
-          seg.isMatch ? (
-            <mark key={idx} className="smart-search-highlight">
-              {seg.text}
-            </mark>
-          ) : (
-            <span key={idx}>{seg.text}</span>
-          )
-        )}
-      </>
-    );
-  }
-);
+// Keystrokes and selection movement only change the outer option, not its content.
+const SearchRowContent = React.memo(({ item, pattern }: { item: SearchResult; pattern: RegExp | null }) => (
+  <>
+    <div className="smart-search-item-icon">
+      {item.is_pinned ? pinIcon : noteIcon}
+    </div>
+    <div className="smart-search-item-body">
+      <span className="smart-search-item-title">
+      <HighlightText text={item.title || "Untitled"} pattern={pattern} />
+      </span>
+      {item.snippet && (
+        <span className="smart-search-item-snippet">
+          <HighlightText text={item.snippet} pattern={pattern} />
+        </span>
+      )}
+    </div>
+  </>
+));
+
+function HighlightText({ text, pattern }: { text: string; pattern: RegExp | null }) {
+  if (!pattern && !text.includes("==")) return text;
+  return getHighlightedSegments(text, pattern).map((seg, idx) =>
+    seg.isMatch ? <mark key={idx} className="smart-search-highlight">{seg.text}</mark> : seg.text
+  );
+}

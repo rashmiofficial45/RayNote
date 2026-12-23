@@ -34,17 +34,99 @@ describe('Audit search failure and keyboard regressions', () => {
     const select = vi.fn(), close = vi.fn();
     vi.mocked(db.searchDocuments).mockImplementation(() => new Promise(resolve => setTimeout(() => resolve([match]), 650)));
     await act(async () => root.render(<SmartSearch isOpen onClose={close} onSelectNote={select} notes={[note]} />));
+    const previous = host.querySelector<HTMLElement>('[role=option]')!;
     await typeQuery('Bravo');
+    expect(host.querySelector('[role=option]')).toBe(previous);
+    expect(previous.getAttribute('aria-disabled')).toBe('true');
+    expect(host.querySelector('[role=listbox]')?.getAttribute('aria-busy')).toBe('true');
+    expect(host.textContent).not.toMatch(/Searching|Loading/);
+    act(() => previous.click());
     pressReturn();
     await act(async () => { await vi.advanceTimersByTimeAsync(75); });
     pressReturn();
     expect(select).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    expect(host.querySelector('[role=option]')).toBeNull();
+    expect(host.querySelector('[role=option]')).toBe(previous);
     await act(async () => { await vi.advanceTimersByTimeAsync(650); });
     expect(select).toHaveBeenCalledTimes(1);
     expect(select).toHaveBeenCalledWith('new', expect.objectContaining({ title: 'Bravo' }));
     expect(close).toHaveBeenCalledOnce();
+  });
+  it('coalesces fast edits and keeps the last ranked rows and highlights until the next response', async () => {
+    const select = vi.fn();
+    vi.mocked(db.searchDocuments).mockResolvedValueOnce([match]).mockResolvedValueOnce([recent]);
+    await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={[note]} />));
+    await typeQuery('Br');
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    const row = host.querySelector<HTMLElement>('[role=option]')!;
+    const highlight = row.querySelector('mark');
+    expect(highlight?.textContent).toBe('Br');
+    for (const value of ['p', 'pr', 'pre']) {
+      await typeQuery(value);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15); });
+      expect(host.querySelector('[role=option]')).toBe(row);
+      expect(row.querySelector('mark')).toBe(highlight);
+      expect(highlight?.textContent).toBe('Br');
+      expect(host.textContent).not.toMatch(/Searching|Loading|No notes found/);
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    expect(vi.mocked(db.searchDocuments).mock.calls).toEqual([['Br', 30], ['pre', 30]]);
+    expect(host.querySelector('[role=listbox]')?.getAttribute('aria-busy')).toBe('false');
+    expect(host.querySelector('mark')?.textContent).toBe('pre');
+    pressReturn();
+    expect(select).toHaveBeenCalledWith(recent.id, expect.objectContaining({ title: recent.title }));
+  });
+  it('applies quick arrow keys and Return to the new ranking, never to the visible stale results', async () => {
+    const select = vi.fn();
+    const second = { ...match, id: 'second', title: 'Brave' };
+    vi.mocked(db.searchDocuments).mockResolvedValueOnce([match, second]);
+    await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={[note]} />));
+    await typeQuery('Br');
+    act(() => { host.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    pressReturn();
+    expect(select).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledWith(second.id, expect.objectContaining({ title: second.title }));
+  });
+  it('waits for the latest search after typing and backspacing to the same text', async () => {
+    const select = vi.fn();
+    const fresh = { ...match, id: 'fresh', title: 'Brave' };
+    vi.mocked(db.searchDocuments).mockResolvedValueOnce([match]).mockResolvedValueOnce([fresh]);
+    await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={[note]} />));
+    await typeQuery('Br');
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    await typeQuery('Bro');
+    await typeQuery('Br');
+    pressReturn();
+    expect(select).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledWith(fresh.id, expect.objectContaining({ title: fresh.title }));
+  });
+  it('honors arrows received after the reply but before the list commits', async () => {
+    let respond!: (items: db.SearchResult[]) => void;
+    vi.mocked(db.searchDocuments).mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
+    const select = vi.fn();
+    await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={[note]} />));
+    await typeQuery('Br');
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    await act(async () => {
+      respond([match, { ...match, id: 'second' }]);
+      await Promise.resolve();
+      for (const key of ['ArrowDown', 'Enter']) {
+        host.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      }
+    });
+    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledWith('second', expect.anything());
+  });
+  it('does not open a note when Return confirms IME text in WebKit', async () => {
+    const select = vi.fn();
+    await act(async () => root.render(<SmartSearch isOpen onClose={() => {}} onSelectNote={select} notes={[note]} />));
+    const event = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true });
+    act(() => { host.querySelector('input')!.dispatchEvent(event); });
+    expect(select).not.toHaveBeenCalled();
   });
   it.each(['clear', 'rewrite', 'close', 'no matches', 'error'])('cancels queued Return after %s', async action => {
     const select = vi.fn(), close = vi.fn();

@@ -225,6 +225,31 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
   });
 
 
+  it.each([true, false])("uses smooth nearby navigation only when motion is allowed (reduce %s)", reduce => {
+    const viewport = document.createElement("div");
+    viewport.dataset.scrollContainer = "";
+    viewport.appendChild(editor.view.dom);
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 500));
+    vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(500);
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    vi.spyOn(media, "matches", "get").mockReturnValue(reduce);
+    vi.spyOn(window, "matchMedia").mockReturnValue(media);
+    editor.commands.setTextSelection({ from: 5, to: 10 });
+    const input = openFind();
+    container.appendChild(viewport);
+    vi.spyOn(editor.view, "coordsAtPos").mockReturnValue({ top: 540, bottom: 560, left: 12, right: 12 });
+    const scroll = vi.spyOn(viewport, "scrollTo").mockImplementation(() => {});
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    if (reduce) {
+      expect(viewport.scrollTop).toBe(300);
+      expect(scroll).not.toHaveBeenCalled();
+    } else {
+      expect(scroll).toHaveBeenCalledWith({ top: 300, behavior: "smooth" });
+      escape(input);
+      expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
+    }
+  });
+
   it("clicking close button invokes onClose", () => {
     const onClose = vi.fn();
 
@@ -273,6 +298,20 @@ describe("FindBar In-Note Search & Replace UI Component", () => {
     });
 
     expect(container.querySelector(".replace-row")).toBeNull();
+  });
+
+  it("does not navigate or replace when Return confirms an IME candidate", () => {
+    editor.commands.setTextSelection({ from: 5, to: 10 });
+    const doc = editor.state.doc;
+    openFind();
+    act(() => { container.querySelector<HTMLButtonElement>('[title="Toggle Replace"]')!.click(); });
+    for (const input of container.querySelectorAll("input")) {
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+      });
+      expect(editor.state.selection.from).toBe(5);
+      expect(editor.state.doc).toBe(doc);
+    }
   });
 
   it("pressing Enter in replace input does not bubble and skip the next match (R16)", () => {
