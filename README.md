@@ -188,43 +188,36 @@ RUST_LOG=raynote=debug pnpm tauri dev
 
 ### Public Releases and Updates
 
-The free release uses ad hoc macOS code signing for Apple Silicon and a separate Tauri signature for in-app updates. It runs on GitHub's standard public runners and requires no Apple Developer membership. The [release workflow](.github/workflows/release.yml) verifies the DMG, the `rayNote.app.tar.gz` archive and its `.sig`, `latest.json`, and `SHA256SUMS` before making the release public. [GitHub Releases](https://github.com/rashmiofficial45/rayNote/releases) · [GitHub runner pricing](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)
+Use the [Mac release guide](docs/RayNote-Release-Guide.md) for versioning, validation, publication and recovery. A stable tag triggers the [release workflow](.github/workflows/release.yml). A normal push to `main` leaves the app version unchanged.
 
-**One-time setup**
-
-1. Reuse the existing Tauri updater key pair. Installed builds trust the public key embedded when they were built. If a production key has never been created, generate it once with `pnpm exec tauri signer generate -w /secure/private/path/raynote-updater.key`. Store the private key, its password, and a backup in a credential vault.
-2. In **GitHub → Settings → Secrets and variables → Actions**, set the secret `TAURI_SIGNING_PRIVATE_KEY` to the private key file contents and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password, if set. The workflow can also read these settings from a `release` environment restricted to release tags. Set the Actions **variable** `RAYNOTE_UPDATER_PUBLIC_KEY` to the matching `.pub` file contents. With the GitHub CLI, run:
-
-   ```bash
-   gh variable set RAYNOTE_UPDATER_PUBLIC_KEY --repo rashmiofficial45/RayNote < ~/.tauri/raynote.key.pub
-   ```
-
-   A build shipped with a different updater key will reject releases signed by the new key. Keep one production key pair across releases. If the previous key is unavailable, users of those builds need a manual installer to switch keys.
-
-**Publish a version**
-
-Set the next version in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`. Refresh the Cargo lockfile with `cargo check --manifest-path src-tauri/Cargo.toml`, verify the change, and commit it to `main`. Use an annotated tag so its message becomes the release notes on GitHub and in the app. Pushing the tag initiates public publication.
+1. Start with the latest `origin/main` in your reviewed branch. Update `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Refresh `Cargo.lock` with `cargo check --manifest-path src-tauri/Cargo.toml`.
+2. Run the guide’s checks, commit the reviewed files and create an annotated `vX.Y.Z` tag on that commit. Its message becomes the public release notes.
+3. Preview the atomic push below. Use the publication step in the guide only after checking the destination, commit and tag. `HEAD` refers to your reviewed commit even if your local `main` is behind.
 
 ```bash
-version=$(node -p "require('./package.json').version")
-python3 scripts/release-assets.py validate-tag "v$version" &&
-  git tag -a "v$version" -m "RayNote $version" -m "Describe what changed for users." &&
-  git push --atomic origin main "refs/tags/v$version"
+TAG="v$(node -p "require('./package.json').version")"
+python3 scripts/release-assets.py validate-tag "$TAG" &&
+  test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")" &&
+  git push --dry-run --atomic --no-follow-tags origin HEAD:refs/heads/main "refs/tags/$TAG"
 ```
 
-If asset verification leaves an incomplete draft, inspect and remove that unpublished draft before rerunning the failed job. Published releases remain immutable in this workflow.
+4. Check **build → publish → homebrew**. The [website download](https://raynote.rashmiranjanparija.in/download) and the [update feed](https://github.com/rashmiofficial45/RayNote/releases/latest/download/latest.json) follow GitHub’s latest stable release. Homebrew verifies the installer and pins its version and checksum. If only the tap failed, follow the [Homebrew repair procedure](docs/RayNote-Release-Guide.md#only-homebrew-failed).
 
-If GitHub did not create a run for an already-pushed tag, verify the tag points to the reviewed commit and that no run or draft exists. Then dispatch the same workflow from `main` for that tag with `gh workflow run release.yml --ref main -f release_tag="v$version"`. Leave the tag on its original commit.
+**Release configuration**
+
+- Keep the original Tauri updater signing key and its backup private. Store the key in the Actions secret `TAURI_SIGNING_PRIVATE_KEY`. If encrypted, store the password in `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Set the Actions variable `RAYNOTE_UPDATER_PUBLIC_KEY` to the matching public key in `src-tauri/tauri.conf.json`. Existing clients trust that key.
+- The `release` environment needs to allow stable release tags and manual dispatches from `main`. Its `HOMEBREW_TAP_DEPLOY_KEY` secret holds the private half of a write-enabled deploy key scoped to [the RayNote tap](https://github.com/rashmiofficial45/homebrew-raynote).
+- The universal app supports Apple Silicon and Intel. The standard build uses ad hoc macOS signing and a separate Tauri signature for updates.
 
 **Release checklist for coding agents**
 
-1. Confirm the intended version and approval to publish. Review the diff for secrets, confirm that the configured public key still matches the production key, and run the regression suites.
-2. Push the reviewed commit and matching annotated tag. Watch the **Publish RayNote for macOS** workflow through the publish job. If any check fails, stop and report it. The workflow publishes the DMG, update archive, signature, manifest, and checksums as one release. A failed run must never be worked around by uploading an unverified asset.
-3. Download the public assets and check `SHA256SUMS`. Confirm that `latest.json` names the new version and points to its Apple Silicon archive. Use a separate macOS account or another Apple Silicon Mac for the upgrade test and keep personal note data out of that account.
+1. Confirm approval for the intended version before publishing. Review the diff for secrets, confirm the public key still matches production and run the regression suites.
+2. Watch all three jobs. If a step fails, report it and follow the recovery instructions in the guide. Never upload an unverified replacement asset.
+3. Check the published checksums, both platform URLs in `latest.json` and the Homebrew cask. Use an isolated test account for the upgrade test and keep personal notes out of that account.
 
 **Install and approve on macOS**
 
-Download the Apple Silicon DMG from the official release. Optionally compare `shasum -a 256 rayNote_0.1.3_aarch64.dmg` with that release's `SHA256SUMS`. Open the image, drag RayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
+Download the [universal DMG](https://raynote.rashmiranjanparija.in/download). Compare `shasum -a 256 ~/Downloads/rayNote.dmg` with that release's `SHA256SUMS`. Open the image, drag RayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
 
 Existing users need the first updater-enabled DMG once. After that, the app checks shortly after opening and every six hours while running. **Settings → About → Software Updates** shows release notes, download progress, and **Update & Restart**. The app verifies the HTTPS download and saves pending edits before restarting.
 
