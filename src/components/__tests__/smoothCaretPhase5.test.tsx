@@ -69,6 +69,53 @@ describe("Phase 5: SmoothCaret & GPU Loop Cancellation Tests", () => {
     return caret;
   }
 
+  it("uses the following glyph or trailing BR after Enter, even with a stale visual range", () => {
+    const pre = document.createElement("pre");
+    const text = document.createTextNode("a;\n");
+    pre.append(text);
+    mockEditor.view.dom.append(pre);
+    mockEditor.view.nodeDOM = () => pre;
+    mockEditor.view.posAtDOM = () => 10;
+    Object.assign(mockEditor.state.selection.$from, {
+      parent: { type: { name: "codeBlock" }, textBetween: () => "\n" },
+      parentOffset: 3, before: () => 6,
+    });
+    vi.spyOn(document, "getSelection").mockReturnValue({
+      isCollapsed: true, rangeCount: 1, anchorNode: text, anchorOffset: 3,
+      getRangeAt: () => ({ getClientRects: () => [{ left: 400, top: 170, bottom: 190, height: 20 }] }),
+    } as any);
+    const caret = mountFocusedCaret();
+    expect(mockEditor.view.coordsAtPos).toHaveBeenCalledWith(10, 1);
+    expect(caret.style.transform).toContain("200px");
+  });
+
+  it("tracks horizontal code scrolling once per frame and hides outside the block", () => {
+    const pre = document.createElement("pre");
+    Object.defineProperties(pre, { clientWidth: { value: 200 }, scrollWidth: { value: 700 } });
+    vi.spyOn(pre, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 100, 200, 200));
+    mockEditor.view.dom.append(pre);
+    mockEditor.view.nodeDOM = () => pre;
+    Object.assign(mockEditor.state.selection.$from, {
+      parent: { type: { name: "codeBlock" }, textBetween: () => "a" },
+      parentOffset: 2, before: () => 7,
+    });
+    const caret = mountFocusedCaret();
+    const pan = (left: number) => {
+      mockEditor.view.coordsAtPos.mockClear().mockReturnValue({ left, top: 200, bottom: 220 });
+      pre.dispatchEvent(new Event("scroll"));
+      pre.dispatchEvent(new Event("scroll"));
+      expect(mockEditor.view.coordsAtPos).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(25));
+      expect(mockEditor.view.coordsAtPos).toHaveBeenCalledTimes(1);
+      expect(caret.classList.contains("is-smooth")).toBe(false);
+      return caret.style.opacity;
+    };
+    expect(pan(95)).toBe("1");
+    expect(pan(10)).toBe("0");
+    expect(pan(250)).toBe("0");
+    expect(pan(140)).toBe("1");
+  });
+
   it("glides on typing and deletion, snaps on a new line, a long jump or a mouse click", () => {
     const caret = mountFocusedCaret();
     const move = (left: number, top: number) => {

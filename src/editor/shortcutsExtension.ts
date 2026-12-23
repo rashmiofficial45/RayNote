@@ -12,6 +12,7 @@ import {
   findBlockAtPos,
 } from "../extensions/BlockSelection";
 import { smartToggleBlockFormat, smartToggleMark } from "./formatMemory";
+import { codeBlockNavigation } from "./codeBlockNavigation";
 import { toggleTaskAt } from "./taskCompletion";
 import { isDisplayBlock } from "./horizontalRuleExtension";
 import { isHyperActive, matchesEvent } from "../lib/settingsSync";
@@ -142,6 +143,10 @@ export const ShortcutsExtension = Extension.create({
 
   addExtensions() {
     return [ConfiguredShortcuts];
+  },
+
+  addProseMirrorPlugins() {
+    return [codeBlockNavigation()];
   },
 
   addKeyboardShortcuts() {

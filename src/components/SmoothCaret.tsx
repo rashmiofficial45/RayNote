@@ -158,9 +158,15 @@ export function SmoothCaret({
     const { state, view } = editor;
 
     try {
-      const from = state.selection.from;
-      const side = state.selection.$from.parentOffset === 0 ? 1 : -1;
-      const coords = getSelectionCaretCoords(view, from, side);
+      const { from, $from } = state.selection;
+      const inCode = $from.parent?.type.name === "codeBlock";
+      // After a newline WebKit can return an empty range, or the end of
+      // the previous line. Measure the following glyph (or trailing BR).
+      const lineStart = inCode && ($from.parentOffset === 0 ||
+        $from.parent.textBetween($from.parentOffset - 1, $from.parentOffset) === "\n");
+      const coords = lineStart
+        ? view.coordsAtPos(from, 1)
+        : getSelectionCaretCoords(view, from, $from.parentOffset === 0 ? 1 : -1);
       const parent = caret.parentElement;
       if (!parent || !coords) return;
 
@@ -177,6 +183,19 @@ export function SmoothCaret({
       }
       retryControllerRef.current.reset();
 
+      // The overlay is outside the horizontally scrolling <pre>. Don't paint
+      // a caret over its border or the surrounding note when the user pans.
+      if (inCode) {
+        const block = view.nodeDOM($from.before()) as HTMLElement | null;
+        const pre = block?.tagName === "PRE" ? block : block?.querySelector("pre");
+        if (pre && pre.scrollWidth > pre.clientWidth) {
+          const bounds = pre.getBoundingClientRect();
+          if (coords.left < bounds.left || coords.left > bounds.right) {
+            hideCaret();
+            return;
+          }
+        }
+      }
       const box = measureCaretBox(coords, parent.getBoundingClientRect(), zoomLevel || 1, window.devicePixelRatio || 1);
       const prev = lastPosRef.current;
       // Retarget the transition from the current rendered position while typing.
@@ -247,7 +266,14 @@ export function SmoothCaret({
       } catch {}
     }
 
+    const handleCodeScroll = (event: Event) => {
+      if (event.target instanceof HTMLPreElement && editor.state.selection.$from.parent?.type.name === "codeBlock") {
+        scheduleCaretUpdate(true);
+      }
+    };
+
     if (dom) {
+      dom.addEventListener("scroll", handleCodeScroll, { capture: true, passive: true });
       dom.addEventListener("mousedown", handleMouseDown, { capture: true });
       dom.addEventListener("compositionstart", handleComposition);
       dom.addEventListener("compositionupdate", handleComposition);
@@ -257,7 +283,7 @@ export function SmoothCaret({
     // Mouse selection may change its visual affinity without changing the PM offset.
     const handleSelectionChange = () => scheduleCaretUpdate(isMouseDownRef.current);
     dom?.ownerDocument.addEventListener("selectionchange", handleSelectionChange);
-    // The caret shares the content coordinate space and moves with it when scrolling.
+    // The main viewport already moves the overlay with the note.
 
     // Zero layout reads inside transaction handlers: only mark dirty & schedule 1 rAF
     const handleTransaction = () => {
@@ -312,6 +338,7 @@ export function SmoothCaret({
         } catch {}
       }
       if (dom) {
+        dom.removeEventListener("scroll", handleCodeScroll, true);
         dom.removeEventListener("mousedown", handleMouseDown, { capture: true });
         dom.removeEventListener("compositionstart", handleComposition);
         dom.removeEventListener("compositionupdate", handleComposition);

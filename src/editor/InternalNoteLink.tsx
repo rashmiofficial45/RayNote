@@ -7,6 +7,7 @@ import tippy, { Instance as TippyInstance } from "tippy.js";
 import { forwardRef, useImperativeHandle, useRef } from "react";
 import { FileText, Pin } from "lucide-react";
 import { computeSlashMenuPlacementAndHeight } from "./SlashCommand";
+import { matchOutsideCodeBlock } from "./suggestionMatch";
 import { createInternalNoteUrl } from "../lib/linkUtils";
 import { getLinkSuggestions, useLinkWindow, type InternalNoteListProps, type InternalNoteItem } from "./noteLinkPages";
 
@@ -75,6 +76,7 @@ export const InternalNoteLink = Extension.create({
     return {
       suggestion: {
         char: "[[",
+        findSuggestionMatch: matchOutsideCodeBlock,
         allowSpaces: true,
         command: ({
           editor,

@@ -8,7 +8,10 @@ import {
   LANGUAGE_ALIASES,
   getExtensions,
 } from "../extensions";
-import { Editor } from "@tiptap/core";
+import { Editor, getSchema } from "@tiptap/core";
+import { EditorState } from "@tiptap/pm/state";
+import { DecorationSet } from "@tiptap/pm/view";
+import { incrementalCodeHighlight } from "../incrementalCodeHighlight";
 
 describe("Lowlight Dynamic Grammar Loader & First-Render Highlighting", () => {
   it("resolves user aliases correctly (js, ts, py, sh, zsh, yml, md, rs, tsx, jsx)", () => {
@@ -162,6 +165,55 @@ def foo():
       expect(editor.view.dom.querySelector(".hljs-keyword")?.textContent).toBe("queuedkeyword");
     } finally {
       editor.destroy();
+    }
+  });
+
+  it("replaces dense syntax in bulk and retains tokens in adjacent and nested blocks", async () => {
+    await ensureLanguageLoaded("javascript");
+    const schema = getSchema(getExtensions());
+    const block = (language: string, text: string) =>
+      schema.node("codeBlock", { language }, schema.text(text));
+    const first = block("bash", "echo");
+    const dense = block("javascript", "const value = 42; // comment\n".repeat(200));
+    const doc = schema.node("doc", null, [
+      first, dense, block("bash", "exit"),
+      schema.node("blockquote", null, [block("javascript", "true")]),
+    ]);
+    const plugin = incrementalCodeHighlight("codeBlock", lowlight, "bash");
+    const fresh = (content: typeof doc) => EditorState.create({ doc: content, plugins: [plugin] });
+    let state = fresh(doc);
+    const tokens = (s: EditorState) => plugin.getState(s)!.find();
+    expect(tokens(state).length).toBeGreaterThan(500);
+    const remove = vi.spyOn(DecorationSet.prototype, "remove");
+    const highlight = vi.spyOn(lowlight, "highlight");
+    try {
+      const edit = state.tr.insertText("new", first.nodeSize + 8);
+      state = state.apply(edit);
+      expect(highlight).toHaveBeenCalledTimes(1);
+      expect(tokens(state)).toEqual(tokens(fresh(state.doc)));
+
+      // The asynchronous grammar refresh can affect multiple, separated blocks.
+      highlight.mockClear();
+      state = state.apply(state.tr.setMeta(plugin, "javascript"));
+      expect(highlight).toHaveBeenCalledTimes(2);
+      expect(tokens(state)).toEqual(tokens(fresh(state.doc)));
+
+      state = state.apply(state.tr.step(edit.steps[0].invert(doc)));
+      expect(state.doc.eq(doc)).toBe(true);
+      expect(tokens(state)).toEqual(tokens(fresh(doc)));
+
+      // Splitting the first block at its end must not strip syntax from
+      // the following JavaScript block, even though its text is unchanged.
+      const split = state.tr.split(first.nodeSize - 1);
+      state = state.apply(split);
+      expect(tokens(state)).toEqual(tokens(fresh(state.doc)));
+      state = state.apply(state.tr.step(split.steps[0].invert(doc)));
+      expect(tokens(state)).toEqual(tokens(fresh(doc)));
+      // Bulk removal compares each token to every other token in a code block.
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      remove.mockRestore();
+      highlight.mockRestore();
     }
   });
 

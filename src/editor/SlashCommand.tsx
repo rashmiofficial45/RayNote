@@ -5,6 +5,7 @@ import Suggestion, { SuggestionProps, SuggestionKeyDownProps, SuggestionOptions,
 import { ReactRenderer } from "@tiptap/react";
 import { PluginKey, type Transaction } from "@tiptap/pm/state";
 import { getEditorNoteId } from "../lib/db";
+import { matchOutsideCodeBlock } from "./suggestionMatch";
 import { Editor, Range } from "@tiptap/core";
 import "@tiptap/extension-underline";
 import tippy, { Instance as TippyInstance } from "tippy.js";
@@ -642,6 +643,7 @@ export const SlashCommand = Extension.create({
         // The built-in "/" is the only single-character trigger allowed by
         // shortcut validation. Read live feature flags only for actual matches.
         char: "/",
+        findSuggestionMatch: matchOutsideCodeBlock,
         pluginKey: slashCommandKey,
         command: ({
           editor,

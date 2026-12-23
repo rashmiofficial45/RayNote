@@ -14,6 +14,7 @@ import { createLowlight } from "lowlight";
 import bash from "highlight.js/lib/languages/bash";
 import { SearchExtension } from "./searchExtension";
 import { ShortcutsExtension } from "./shortcutsExtension";
+import { revealCodeColumn } from "./codeBlockNavigation";
 
 import { HorizontalRuleExtension } from "./horizontalRuleExtension";
 import { Markdown } from "@tiptap/markdown";
@@ -246,7 +247,13 @@ const PreserveHistoryViewport = Extension.create({
 
   addProseMirrorPlugins() {
     return [new Plugin({
-      props: { handleScrollToSelection: () => this.storage.restoringHistory },
+      props: {
+        handleScrollToSelection: view => {
+          if (this.storage.restoringHistory) return true;
+          revealCodeColumn(view);
+          return false;
+        },
+      },
     })];
   },
 

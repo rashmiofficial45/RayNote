@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { Editor, EditorContent } from "@tiptap/react";
 import { getExtensions } from "../extensions";
+import { internalNoteLinkPluginKey } from "../InternalNoteLink";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, createRef } from "react";
 import { createRoot, Root } from "react-dom/client";
@@ -68,6 +69,29 @@ describe("SlashCommand Menu Highlighting & Minimal UI", () => {
       expect(editor.state.doc.child(1).type.name).toBe(type);
       expect(editor.state.doc.child(1).textContent).toBe(input === "escape" ? query : "");
       expect(editor.state.doc.child(2).textContent).toBe("Next paragraph");
+    } finally {
+      await act(async () => editor.destroy());
+    }
+  });
+
+  it.each(["cd /", "cd /code", "if [[ -n "])("keeps %s literal inside Bash blocks", async text => {
+    const editor = new Editor({
+      extensions: getExtensions(SlashCommand),
+      content: '<pre><code class="language-bash"></code></pre>',
+    });
+    try {
+      await act(async () => root.render(<EditorContent editor={editor} />));
+      await act(async () => {
+        editor.view.focus();
+        editor.view.dispatch(editor.state.tr.insertText(text));
+      });
+      expect(SlashCommand.options.suggestion.pluginKey!.getState(editor.state).active).toBe(false);
+      expect(internalNoteLinkPluginKey.getState(editor.state).active).toBe(false);
+      await act(async () => {
+        editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(editor.state.doc.firstChild?.type.name).toBe("codeBlock");
+      expect(editor.state.doc.firstChild?.textContent).toBe(text + "\n");
     } finally {
       await act(async () => editor.destroy());
     }
