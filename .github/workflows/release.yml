@@ -10,6 +10,10 @@ on:
         description: Existing stable tag to release
         required: true
         type: string
+      intel_runner:
+        description: Use an Intel Mac when Apple Silicon runners are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +28,7 @@ concurrency:
 jobs:
   build:
     if: ${{ !github.event.repository.private && (github.event_name == 'push' || github.ref == 'refs/heads/main') }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_runner && 'macos-15-intel' || 'macos-15' }}
     environment: release
     timeout-minutes: 45
     env:
@@ -43,7 +47,7 @@ jobs:
       - name: Verify the tag, toolchain, and distribution target
         shell: bash
         run: |
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = "${{ inputs.intel_runner && 'x86_64' || 'arm64' }}"
           git merge-base --is-ancestor HEAD origin/main
           python3 scripts/release-assets.py validate-tag "$RAYNOTE_RELEASE_TAG"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/raynote-target" >> "$GITHUB_ENV"
