@@ -54,7 +54,7 @@ flowchart LR
 | Interface | React 19, TypeScript, TipTap v3, Tailwind CSS v4, Vite |
 | Delivery | GitHub Actions, signed in-app updates, Homebrew |
 
-The [architecture reference](AGENTS.md) maps features to source files.
+The [architecture reference](docs/ARCHITECTURE.md) maps features to source files.
 
 ## Key Shortcuts (Quick Reference)
 
