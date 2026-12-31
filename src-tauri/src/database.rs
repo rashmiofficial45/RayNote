@@ -1,4 +1,4 @@
-//! NoteFast SQLite Persistence Layer (database.rs)
+//! RayNote SQLite Persistence Layer (database.rs)
 //!
 //! Architectural highlights:
 //! - Dual Connections (Reader / Writer): Separates writes (writer Mutex) from concurrent reads

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./storage";
 /**
- * NoteFast Design System & Theme Engine (theme.ts)
+ * RayNote Design System & Theme Engine (theme.ts)
  *
  * Responsibilities:
  * - Dynamic Theme Modes: Manages Dark, Light, and automatic System (prefers-color-scheme) modes.
