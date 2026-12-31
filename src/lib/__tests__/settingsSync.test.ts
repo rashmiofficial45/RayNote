@@ -10,6 +10,8 @@ import {
   isHyperActive,
 } from "../settingsSync";
 
+// matchesEvent treats Control and Command as distinct keys only on macOS.
+vi.hoisted(() => Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: vi.fn().mockResolvedValue(undefined),
   listen: vi.fn().mockResolvedValue(() => {}),

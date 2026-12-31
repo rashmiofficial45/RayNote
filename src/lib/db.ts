@@ -1,10 +1,10 @@
 /**
- * NoteFast Tauri IPC Database Client (db.ts)
+ * RayNote Tauri IPC Database Client (db.ts)
  *
  * Bridges the React frontend with the native Rust backend:
  * - Direct Tauri IPC: Invokes commands registered in `src-tauri/src/commands.rs`.
  * - Local SQLite Persistence: Notes, metadata, window sizes, and pin states are saved
- *   into an embedded SQLite database (`notefast.db`) located in the macOS Application Support directory.
+ *   into an embedded SQLite database (`raynote.db`) located in the macOS Application Support directory.
  * - Full-Text Search (FTS): Supports high-performance searching across note titles and content.
  */
 
@@ -368,14 +368,14 @@ export async function saveWindowSize(width: number, height: number): Promise<voi
 }
 
 /**
- * Hides the NoteFast window (macOS NSPanel orderOut) without terminating the background process.
+ * Hides the RayNote window (macOS NSPanel orderOut) without terminating the background process.
  */
 export async function hideWindow(): Promise<void> {
   return invoke("hide_window");
 }
 
 /**
- * Completely quits the NoteFast application process.
+ * Completely quits the RayNote application process.
  */
 export async function quitApp(): Promise<void> {
   return invoke("quit_app");
@@ -396,7 +396,7 @@ export async function closeSettingsWindow(): Promise<void> {
 }
 
 /**
- * Reveals the NoteFast Application Support data directory in macOS Finder.
+ * Reveals the RayNote Application Support data directory in macOS Finder.
  */
 export async function openAppDataFolder(): Promise<void> {
   return invoke("open_app_data_folder");
@@ -419,7 +419,7 @@ export async function getStorageStats(): Promise<StorageStats> {
 }
 
 /**
- * Sets whether the NoteFast window should float above all other windows on macOS.
+ * Sets whether the RayNote window should float above all other windows on macOS.
  */
 export async function setAlwaysOnTop(alwaysOnTop: boolean): Promise<void> {
   return invoke("set_always_on_top", { alwaysOnTop, always_on_top: alwaysOnTop });

@@ -462,7 +462,7 @@ fn setup_macos_panel(app: &tauri::App) {
             }
 
             // Level 1000 = kCGScreenSaverWindowLevel / NSScreenSaverWindowLevel
-            // Guarantees NoteFast stays strictly ABOVE native fullscreen apps, auxiliary overlays, and spaces
+            // Guarantees RayNote stays strictly ABOVE native fullscreen apps, auxiliary overlays, and spaces
             let level: isize = 1000;
             let _: () = msg_send![ns_panel, setLevel: level];
 
@@ -491,7 +491,7 @@ fn setup_macos_panel(app: &tauri::App) {
             // Crucial for keyboard & click focus: make panel become key on ANY interaction, not only when clicking text
             let _: () = msg_send![ns_panel, setBecomesKeyOnlyIfNeeded: false];
 
-            // Do not hide when user interacts with fullscreen apps or deactivates NoteFast
+            // Do not hide when user interacts with fullscreen apps or deactivates RayNote
             let _: () = msg_send![ns_panel, setHidesOnDeactivate: false];
 
             // Allow transparent backing so the rounded corners clip smoothly
@@ -784,7 +784,7 @@ pub fn run() {
                 });
             }
 
-            // Register global shortcuts to toggle NoteFast window (both Phase 4 ⌘⇧Space and ⌘⇧N)
+            // Register global shortcuts to toggle RayNote window (both Phase 4 ⌘⇧Space and ⌘⇧N)
             let defaults = vec!["Shift+CommandOrControl+Space".to_string(), "CommandOrControl+Shift+N".to_string()];
             for shortcut in &defaults { let _ = app.global_shortcut().register(shortcut.as_str()); }
             app.manage(commands::ToggleShortcuts(std::sync::Mutex::new(defaults)));

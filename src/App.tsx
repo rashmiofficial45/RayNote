@@ -2,7 +2,7 @@ import { DEFAULT_ZOOM, readZoom, ZOOM_KEYS, ZOOM_MODE_KEY, type ZoomMode } from 
 import { listen, type Event as TauriEvent } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 /**
- * NoteFast Main Application Controller (App.tsx)
+ * RayNote Main Application Controller (App.tsx)
  *
  * Core architectural responsibilities:
  * - State Management & Note Caching: Delivers 0ms note switching via two-tier caching:
@@ -809,7 +809,7 @@ function App() {
   };
 
   /**
-   * Handles dropping markdown/text files onto the NoteFast window.
+   * Handles dropping markdown/text files onto the RayNote window.
    * Validates file extensions (.md, .markdown, .txt) and prompts the user
    * with options to either "View without saving" or "Import to Notes".
    */
@@ -2013,7 +2013,7 @@ function App() {
 
       if (visiblePanel === "trash") return;
 
-      // Hide NoteFast window
+      // Hide RayNote window
       if (isTriggered("hide", "⌘W")) {
         e.preventDefault();
         e.stopPropagation();
