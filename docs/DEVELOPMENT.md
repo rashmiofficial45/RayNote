@@ -213,8 +213,7 @@ RayNote/
 │   ├── index.css                 # Global styles, Tailwind v4, CSS tokens
 │   ├── components/               # Reusable UI components
 │   ├── editor/                   # TipTap editor, extensions, SlashCommand
-│   ├── lib/                      # theme.ts, settingsSync.ts, aliases.ts
-│   └── assets/                   # Fonts, icons
+│   └── lib/                      # theme.ts, settingsSync.ts, aliases.ts
 │
 ├── src-tauri/                    # Rust + Tauri backend
 │   ├── src/
