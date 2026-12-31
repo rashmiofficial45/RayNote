@@ -1,287 +1,62 @@
 # RayNote
 
-> **A minimal, always-on-top floating note-taking app for macOS — inspired by Raycast Notes.**
+**A floating notebook for macOS that opens over any app.** Press `⌘⇧Space`, write, and get back to work. Notes stay on your Mac, with no account and no telemetry.
 
-RayNote is a hyper-fast, distraction-free notes companion built with **Tauri v2 (Rust) + React 19 + TypeScript + TipTap v3 + SQLite FTS5**. It floats above every app — including fullscreen spaces — and is summoned in milliseconds via a global hotkey.
+**[Download for Mac](https://raynote.rashmiranjanparija.in/download)** · [Try the web demo](https://raynote.rashmiranjanparija.in/#preview) · [Performance case study](https://www.rashmiranjanparija.in/case-studies/raynote) · [Developer guide](docs/DEVELOPMENT.md)
 
----
+![RayNote website showing the floating note window with a checklist](docs/screenshots/web-demo.webp)
 
-## ✨ Highlights
+## What it does
 
-- 🚀 **Quick access** through a floating window and global shortcuts
-- 📌 **Always-on-top NSPanel** at window level 1000 — above fullscreen Xcode, Chrome, Final Cut Pro
-- ⌨️ **Global hotkeys** `⌘⇧Space` / `⌘⇧N` to toggle from anywhere in macOS
-- 📝 **TipTap v3** rich-text editor with Slash commands, task lists, code highlighting (20+ languages)
-- 💾 **SQLite + FTS5** with WAL mode — sub-millisecond full-text search across all notes
-- 🎨 **6 accent themes**, 3 color modes (Dark / Light / System), 6 typography families
-- 🔒 **Autosave and recovery** for local notes
+- **Opens anywhere.** A native macOS panel floats above other windows, including fullscreen apps.
+- **Finds notes offline.** SQLite FTS5 searches titles and text together.
+- **Formats as you type.** Slash commands add checklists, tables and highlighted code blocks. Type `[[` to link notes.
+- **Protects your writing.** Notes save automatically, deleted notes can be restored from Trash, and any note exports to Markdown.
+- **Adapts to you.** Choose dark, light or system mode, one of six accent colors, and your typeface.
 
----
+## Install
 
-## 🏗️ Tech Stack
+[Download the universal DMG](https://raynote.rashmiranjanparija.in/download) for Apple Silicon and Intel Macs, or use Homebrew:
+
+```bash
+brew install --cask rashmiofficial45/raynote/raynote
+```
+
+RayNote is not notarized by Apple, so macOS may block the first launch. Check the download against `SHA256SUMS` in the [latest release](https://github.com/rashmiofficial45/RayNote/releases/latest), then follow [Apple's instructions](https://support.apple.com/en-us/102445) to approve it. RayNote is tested on Apple Silicon with macOS 27.3 and declares macOS 11 as its minimum.
+
+## Performance
+
+A single-letter search used to match common words across the whole library and hold the database while the user was still typing. In the benchmarked build, queries under three characters use cached titles and previews instead, and longer queries keep full-text search.
+
+| Query | Before | After |
+| --- | ---: | ---: |
+| `a` | 2,846.97 ms | **0.091 ms** |
+| `pe` | 78.91 ms | **0.188 ms** |
+| `performance` | 0.32 ms | 3.017 ms |
+
+The trade-off is visible in the last row: full-word search became slower, and short queries cover less of each note. These are database timings from 5 runs over 47 notes with about 10.5 MB of text. They do not include time to paint. [Case study and raw data](https://www.rashmiranjanparija.in/case-studies/raynote)
+
+## How it works
+
+```mermaid
+flowchart LR
+  K[Global shortcut] --> P[Native floating panel]
+  P --> E[React and TipTap editor]
+  E -->|Autosave| C[Tauri commands in Rust]
+  E -->|Search| C
+  C --> D[(SQLite with FTS5)]
+```
 
 | Layer | Technologies |
-|---|---|
-| **Native Backend** | Rust 2021 · Tauri v2 · objc2 · tauri-nspanel |
-| **Database** | SQLite 3 (bundled) · rusqlite 0.41 · FTS5 |
-| **Frontend** | React 19 · TypeScript 6 · Vite 8 |
-| **Editor** | TipTap v3 · ProseMirror |
-| **Styling** | Tailwind CSS v4 · Vanilla CSS tokens |
-| **Package Manager** | pnpm |
-
----
-
-## 📋 Prerequisites
-
-Before running RayNote locally, ensure you have all of the following installed:
-
-### 1. Rust & Cargo
-```bash
-# Install via rustup (recommended)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Verify installation
-rustc --version   # rustc 1.94 or later
-cargo --version
-```
-
-### 2. Node.js
-```bash
-# Install via nvm (recommended) or from https://nodejs.org
-nvm install --lts
-node --version   # v22.12 or later
-```
-
-### 3. pnpm
-```bash
-# Install globally via npm
-npm install -g pnpm
-
-# Verify installation
-pnpm --version   # v12 for the release workflow
-```
-
-### 4. Tauri CLI v2
-```bash
-# Installed automatically as a dev dependency, but also available globally
-cargo install tauri-cli --version "^2"
-```
-
-### 5. macOS System Requirements
-
-- **Release architecture** is Apple Silicon (arm64).
-- **Tested configuration** is macOS 27.3 on Apple Silicon. The bundle declares macOS 11.0 as the Apple Silicon deployment minimum. Earlier macOS releases need separate runtime validation.
-- **Source builds** require Xcode Command Line Tools. Install them with `xcode-select --install`.
-
----
-
-## 🚀 Getting Started
-
-### 1. Clone the repository
-```bash
-git clone https://github.com/rashmiofficial45/RayNote.git
-cd RayNote
-```
-
-### 2. Install frontend dependencies
-```bash
-pnpm install
-```
-
-### 3. Run in Development Mode (recommended)
-```bash
-pnpm tauri dev
-```
-
-This command:
-- Starts the **Vite dev server** on `http://localhost:1420` (with Hot Module Replacement)
-- Compiles the **Rust backend** in debug mode
-- Opens the RayNote floating window with DevTools accessible
-
-> **First run takes longer** (~2–5 min) while Cargo downloads and compiles all Rust crates. Subsequent runs are fast.
-
----
-
-## 🌍 Running for Different Environments
-
-### Development (`dev`)
-
-Fast iteration with HMR, Rust debug symbols, and verbose logging.
-
-```bash
-pnpm tauri dev
-```
-
-| Property | Value |
-|---|---|
-| Frontend URL | `http://localhost:1420` |
-| HMR WebSocket | `ws://localhost:1421` |
-| Rust build profile | `debug` |
-| Binary size | ~50–80 MB (unoptimized) |
-| Rust logs | Printed to terminal via `eprintln!` |
-| DevTools | Enabled (right-click → Inspect) |
-
-**Environment variables for dev:**
-```bash
-# Optionally set a remote dev host (for remote Tauri development)
-TAURI_DEV_HOST=<your-ip> pnpm tauri dev
-```
-
----
-
-### Local macOS Build
-
-Build the optimized Apple Silicon application and a fresh local disk image. The disk image builder requires `dmgbuild`.
-
-```bash
-pnpm tauri build --target aarch64-apple-darwin
-```
-
-| Property | Value |
-|---|---|
-| Frontend | Vite production build into `dist/` |
-| Rust build profile | `release` (LTO · codegen-units=1 · opt-level=3 · stripped) |
-| Output artifacts | `src-tauri/target/aarch64-apple-darwin/release/bundle/` |
-| Bundle targets | `.dmg` and `.app` (macOS) |
-
-**Output locations after build:**
-```
-src-tauri/target/aarch64-apple-darwin/release/bundle/
-├── dmg/
-│   └── rayNote_<version>_aarch64.dmg   # Local test disk image
-└── macos/
-    └── rayNote.app                 # App bundle
-```
-
-The installer displays `RayNote.app`. Keep the existing build and updater archive filenames for compatibility. Local builds use the same HTTPS feed and public verification key as releases. **Check for Updates** in Settings → About fetches the latest version inside RayNote. Installation requires **Update & Restart**.
-
-Build just the app bundle with `pnpm exec tauri build --target aarch64-apple-darwin --bundles app`. Both build paths leave the installed app alone. For public downloads and in-app updates, use the [release workflow](#public-releases-and-updates).
-
-To build only the frontend (no Tauri bundle):
-```bash
-pnpm build        # Runs: tsc && vite build → output in dist/
-```
-
-To preview the built frontend in a browser (no Tauri):
-```bash
-pnpm preview
-```
-
----
-
-### Debug Build (verbose Rust output)
-
-To run with extra Rust diagnostic output logged to the terminal:
-
-```bash
-RUST_LOG=debug pnpm tauri dev
-```
-
-To see only RayNote-specific logs:
-```bash
-RUST_LOG=raynote=debug pnpm tauri dev
-```
-
-> Diagnostic panel configuration info is also printed in `debug_assertions` mode automatically (visible in terminal during `pnpm tauri dev`).
-
----
-
-### Public Releases and Updates
-
-Use the [Mac release guide](docs/RayNote-Release-Guide.md) for versioning, validation, publication and recovery. A stable tag triggers the [release workflow](.github/workflows/release.yml). A normal push to `main` leaves the app version unchanged.
-
-1. Start with the latest `origin/main` in your reviewed branch. Update `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Refresh `Cargo.lock` with `cargo check --manifest-path src-tauri/Cargo.toml`.
-2. Run the guide’s checks, commit the reviewed files and create an annotated `vX.Y.Z` tag on that commit. Its message becomes the public release notes.
-3. Preview the atomic push below. Use the publication step in the guide only after checking the destination, commit and tag. `HEAD` refers to your reviewed commit even if your local `main` is behind.
-
-```bash
-TAG="v$(node -p "require('./package.json').version")"
-python3 scripts/release-assets.py validate-tag "$TAG" &&
-  test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")" &&
-  git push --dry-run --atomic --no-follow-tags origin HEAD:refs/heads/main "refs/tags/$TAG"
-```
-
-4. Check **build → publish → homebrew**. The [website download](https://raynote.rashmiranjanparija.in/download) and the [update feed](https://github.com/rashmiofficial45/RayNote/releases/latest/download/latest.json) follow GitHub’s latest stable release. Homebrew verifies the installer and pins its version and checksum. If only the tap failed, follow the [Homebrew repair procedure](docs/RayNote-Release-Guide.md#only-homebrew-failed).
-
-**Release configuration**
-
-- Keep the original Tauri updater signing key and its backup private. Store the key in the Actions secret `TAURI_SIGNING_PRIVATE_KEY`. If encrypted, store the password in `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Set the Actions variable `RAYNOTE_UPDATER_PUBLIC_KEY` to the matching public key in `src-tauri/tauri.conf.json`. Existing clients trust that key.
-- The `release` environment needs to allow stable release tags and manual dispatches from `main`. Its `HOMEBREW_TAP_DEPLOY_KEY` secret holds the private half of a write-enabled deploy key scoped to [the RayNote tap](https://github.com/rashmiofficial45/homebrew-raynote).
-- The universal app supports Apple Silicon and Intel. The standard build uses ad hoc macOS signing and a separate Tauri signature for updates.
-
-**Release checklist for coding agents**
-
-1. Confirm approval for the intended version before publishing. Review the diff for secrets, confirm the public key still matches production and run the regression suites.
-2. Watch all three jobs. If a step fails, report it and follow the recovery instructions in the guide. Never upload an unverified replacement asset.
-3. Check the published checksums, both platform URLs in `latest.json` and the Homebrew cask. Use an isolated test account for the upgrade test and keep personal notes out of that account.
-
-**Install and approve on macOS**
-
-Download the [universal DMG](https://raynote.rashmiranjanparija.in/download). Compare `shasum -a 256 ~/Downloads/rayNote.dmg` with that release's `SHA256SUMS`. Open the image, drag RayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
-
-Existing users need the first updater-enabled DMG once. After that, the app checks shortly after opening and every six hours while running. **Settings → About → Software Updates** shows release notes, download progress, and **Update & Restart**. The app verifies the HTTPS download and saves pending edits before restarting.
-
-**Verify a public upgrade**
-
-After the first approved release, install its downloaded DMG on an Apple Silicon test Mac or test account. Create a disposable note and change a preference, then publish a second approved version with the same key. Reopen the older app and wait for its automatic update notice. In **Settings → About**, open the release notes and choose **Update & Restart**. Confirm that the new version opens, the existing note and an edit made just before the update survive, and the preference persists. Record any additional macOS approval prompt during the restart or next normal launch. Draft releases cannot serve unauthenticated update clients.
-
-**Optional notarized mode**
-
-Set the `release` environment variable `RAYNOTE_RELEASE_MODE` to `notarized` only if you later have a Developer ID Application certificate and App Store Connect notarization credentials. Add secrets `APPLE_CERTIFICATE` (base64 PKCS#12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY`, `APPLE_API_ISSUER`, and `APPLE_API_KEY_P8_B64` (base64 API private key). The workflow then also requires Hardened Runtime, notarization, stapling, and Gatekeeper verification. Keep the same Tauri key pair in either mode.
-
----
-
-## 📁 Project Structure
-
-```
-RayNote/
-├── src/                          # React + TypeScript frontend
-│   ├── main.tsx                  # Entry point — routes to App or SettingsApp
-│   ├── App.tsx                   # Main floating notes window
-│   ├── SettingsApp.tsx           # Settings window (multi-pane)
-│   ├── index.css                 # Global styles, Tailwind v4, CSS tokens
-│   ├── components/               # Reusable UI components
-│   ├── editor/                   # TipTap editor, extensions, SlashCommand
-│   ├── lib/                      # theme.ts, settingsSync.ts, aliases.ts
-│   └── assets/                   # Fonts, icons
-│
-├── src-tauri/                    # Rust + Tauri backend
-│   ├── src/
-│   │   ├── main.rs               # Binary entry point
-│   │   ├── lib.rs                # Tauri setup, NSPanel config, global shortcuts
-│   │   ├── commands.rs           # All Tauri IPC command handlers
-│   │   └── database.rs           # SQLite + FTS5 persistence layer
-│   ├── Cargo.toml                # Rust dependencies
-│   ├── tauri.conf.json           # Tauri app configuration
-│   ├── capabilities/             # Tauri v2 permission scopes
-│   └── icons/                    # App icons (PNG, ICNS, ICO)
-│
-├── public/                       # Static assets served as-is
-├── index.html                    # HTML shell
-├── vite.config.ts                # Vite + Tailwind configuration
-├── tsconfig.json                 # TypeScript config
-├── package.json                  # npm scripts and JS dependencies
-└── pnpm-lock.yaml                # Lockfile
-```
-
----
-
-## 🗄️ Data Storage
-
-RayNote stores all data **locally on your Mac**. No cloud, no telemetry.
-
-| File | Location | Purpose |
-|---|---|---|
-| `raynote.db` | `~/Library/Application Support/com.raynote.desktop/` | SQLite database (all notes + FTS5 index) |
-| `window_state.json` | Same directory | Saved window position and size |
-| `window_size.json` | Same directory | Saved window dimensions (legacy fallback) |
-| `menubar_preference.json` | Same directory | Menu bar icon preference |
-
-To open the data folder from within the app: **Settings (`⌘,`) → Storage → Open in Finder**
-
----
-
-## ⌨️ Key Shortcuts (Quick Reference)
+| --- | --- |
+| Native app | Rust, Tauri v2, objc2, tauri-nspanel |
+| Storage and search | SQLite in WAL mode, rusqlite, FTS5 |
+| Interface | React 19, TypeScript, TipTap v3, Tailwind CSS v4, Vite |
+| Delivery | GitHub Actions, signed in-app updates, Homebrew |
+
+The [architecture reference](AGENTS.md) maps features to source files.
+
+## Key Shortcuts (Quick Reference)
 
 | Action | Shortcut |
 |---|---|
@@ -298,55 +73,36 @@ To open the data folder from within the app: **Settings (`⌘,`) → Storage →
 
 > Full shortcut reference: **In-app `⌘/`** or press `⌘K` for the Command Palette.
 
----
+## Data Storage
 
-## 🛠️ Troubleshooting
+RayNote stores all data **locally on your Mac**. No cloud, no telemetry.
 
-### Port 1420 already in use
-Vite requires port 1420 to be free (strict mode). Kill whatever is using it:
+| File | Location | Purpose |
+|---|---|---|
+| `raynote.db` | `~/Library/Application Support/com.raynote.desktop/` | SQLite database (all notes + FTS5 index) |
+| `window_state.json` | Same directory | Saved window position and size |
+| `window_size.json` | Same directory | Saved window dimensions (legacy fallback) |
+| `menubar_preference.json` | Same directory | Menu bar icon preference |
+
+To open the data folder from within the app: **Settings (`⌘,`) → Storage → Open in Finder**
+
+## Run from source
+
+You need macOS, Xcode Command Line Tools, Rust, Node.js 22.12 or newer and pnpm.
+
 ```bash
-lsof -ti :1420 | xargs kill -9
+git clone https://github.com/rashmiofficial45/RayNote.git
+cd RayNote
+pnpm install
+pnpm tauri dev
 ```
 
-### Rust compilation errors on first run
-Make sure Xcode CLT are installed and up to date:
-```bash
-xcode-select --install
-sudo xcode-select --switch /Library/Developer/CommandLineTools
-```
+Run the frontend tests with `pnpm test`. The [developer guide](docs/DEVELOPMENT.md) covers setup, build options and troubleshooting.
 
-### `tauri: command not found`
-Install the Tauri CLI globally or use the local dev dependency:
-```bash
-# Option A — via cargo
-cargo install tauri-cli --version "^2"
+## Public Releases and Updates
 
-# Option B — use pnpm dlx
-pnpm dlx @tauri-apps/cli dev
-```
+A stable version tag builds, checks and publishes the app, then updates Homebrew. See [release configuration](docs/DEVELOPMENT.md#public-releases-and-updates) and the [release guide](docs/RayNote-Release-Guide.md).
 
-### Window does not appear on first launch
-The app runs as a macOS **Accessory** (no Dock icon by design). Use the global shortcut `⌘⇧Space` to summon it, or look for the menu bar icon in the top-right of your screen.
+## License
 
-### Slow first Cargo build
-This is expected. Rust is compiling all dependencies (including SQLite, objc2, and Tauri plugins) from source. Subsequent builds use Cargo's incremental cache and are fast.
-
----
-
-## 📦 Scripts Reference
-
-| Command | Description |
-|---|---|
-| `pnpm install` | Install all JS/TS dependencies |
-| `pnpm dev` | Start Vite frontend dev server only (no Tauri) |
-| `pnpm build` | TypeScript check + Vite production build |
-| `pnpm preview` | Preview the production Vite build in browser |
-| `pnpm tauri dev` | **Full dev mode** — Vite + Rust backend + app window |
-| `pnpm tauri build` | **Full production build** — optimized binary + `.dmg`/`.app` |
-
----
-
-## 📄 License
-
-MIT — see [`LICENSE`](./LICENSE).
-
+MIT. See [LICENSE](LICENSE).
