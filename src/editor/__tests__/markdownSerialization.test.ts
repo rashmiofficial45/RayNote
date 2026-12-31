@@ -265,6 +265,6 @@ describe('Markdown Serialization & Clipboard Utilities (Test C)', () => {
       const max = measured[measured.length - 1];
 
       console.log(`[MEASURED: Node/V8 performance.now(), 1 MB Realistic Doc (5 runs, run 1 discarded)]: median=${median.toFixed(3)} ms (min=${min.toFixed(3)} ms, max=${max.toFixed(3)} ms) | raw runs: ${runs.map(r => r.toFixed(3)).join(', ')} ms`);
-    }, 20000);
+    }, 120_000); // Five 1 MB conversions can take over a minute when test workers share a busy CPU.
   });
 });
