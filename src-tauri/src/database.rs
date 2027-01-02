@@ -256,6 +256,13 @@ fn indic_spellings(query: &str) -> Vec<String> {
     forms
 }
 
+// unicode61 indexes a run of Chinese, Japanese, Korean or Thai text as one
+// word, so it only matches from the start of the run.
+fn is_unspaced_script(c: char) -> bool {
+    matches!(c, '\u{0e00}'..='\u{0e7f}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{2fa1f}')
+}
+
 fn body_match(tokens: &str) -> String {
     if tokens.contains(' ') {
         let any_token = tokens.replace(' ', " OR ");
@@ -865,10 +872,11 @@ impl Database {
         { timings.title_pass_ns = started.elapsed().as_nanos() as u64; }
         #[cfg(test)]
         let started = std::time::Instant::now();
+        let unspaced = trimmed_query.chars().any(is_unspaced_script);
         // Keep single-byte typeahead title-only. FTS prefixes start at three letters.
         if strong_titles < limit && norm_query.len() >= 2 {
             let clean_fts = sanitize_fts5_query(trimmed_query);
-            if !clean_fts.is_empty() {
+            if !clean_fts.is_empty() && !unspaced {
                 // A body result needs at least one hit in the body. Otherwise
                 // unicode61 can turn unrelated titles into "content" matches
                 // by dropping significant vowel marks. A multiword query may
@@ -937,6 +945,44 @@ impl Database {
                             fts_snippet: Some(snippet),
                         });
                     }
+                }
+            }
+        }
+
+        if strong_titles < limit && unspaced {
+            // Scan the extracted text. Every word must appear in the note, with
+            // at least one of them in its body.
+            let clean = icu_normalizer::ComposingNormalizer::new_nfc().normalize(trimmed_query);
+            let words: Vec<&str> = clean.split_whitespace().collect();
+            let position = |n: usize| format!("instr(lower(search_text), lower(?{n}))");
+            let all: Vec<String> = (1..=words.len())
+                .map(|n| format!("({0} OR instr(lower(title), lower(?{n})))", position(n))).collect();
+            let any: Vec<String> = (1..=words.len()).map(position).collect();
+            let sql = format!(
+                "SELECT id, substr(search_text, max(1, max({0}) - 20), 80) FROM notes
+                 WHERE {1} AND ({2}) ORDER BY is_pinned DESC, updated_at DESC LIMIT {3}",
+                // max() with one argument is an aggregate, so always give it two.
+                format!("0, {}", any.join(", ")), all.join(" AND "), any.join(" OR "), limit * 2,
+            );
+            let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(words))?;
+            while let Some(row) = rows.next()? {
+                let id = row_text(row, 0)?;
+                let Some(idx) = all_notes.iter().position(|n| n.id == id) else { continue };
+                let snippet = Some(row.get::<_, String>(1)?);
+                if let Some(&pos) = positions.get(&idx) {
+                    let candidate = &mut candidates[pos];
+                    if candidate.match_type == "partial_title" {
+                        candidate.score = 200.0 + bonus(&all_notes[idx]);
+                        candidate.match_type = "content";
+                    }
+                    candidate.fts_snippet = snippet;
+                } else {
+                    candidates.push(ScoredCandidate {
+                        note_idx: idx, score: 200.0 + bonus(&all_notes[idx]),
+                        match_type: "content", fts_snippet: snippet,
+                    });
                 }
             }
         }

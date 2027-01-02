@@ -38,6 +38,7 @@ export function ImageComponent({
   const [isResizing, setIsResizing] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isCropOpen, setIsCropOpen] = useState(false);
+  const [naturalWidth, setNaturalWidth] = useState(0);
 
   // Track window resizing so floating controls don't show during screen/window resizing
   const [isWindowResizing, setIsWindowResizing] = useState(false);
@@ -151,7 +152,8 @@ export function ImageComponent({
       <div
         ref={boxRef}
         className="image-node-box relative inline-block max-w-full group/box"
-        style={{ width: displayWidth }}
+        // Images fill the floating window, but never grow past their own size.
+        style={{ width: displayWidth, maxWidth: !isFullscreen && naturalWidth ? `min(100%, ${naturalWidth}px)` : undefined }}
       >
         {/* The Image Element */}
         <img
@@ -165,6 +167,7 @@ export function ImageComponent({
           }`}
           loading="lazy"
           draggable={false}
+          onLoad={event => setNaturalWidth(event.currentTarget.naturalWidth)}
           onDoubleClick={isFullscreen ? () => setIsCropOpen(true) : undefined}
         />
 

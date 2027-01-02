@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Editor } from "@tiptap/core";
+import { Slice } from "@tiptap/pm/model";
 import { getExtensions } from "../extensions";
 import { extractAutoTitleAndBody } from "../pasteTitleExtension";
 import { extractTitleFromDoc } from "../Editor";
@@ -30,7 +31,7 @@ describe("Auto-Title on Paste (First Line to H1) Test Suite", () => {
       // In ProseMirror, handlePaste plugins are called in order
       return Boolean(
         editor.view.someProp("handlePaste", (handler) =>
-          handler(editor.view, event, null as any)
+          handler(editor.view, event, Slice.empty)
         )
       );
     };
@@ -55,6 +56,31 @@ describe("Auto-Title on Paste (First Line to H1) Test Suite", () => {
     expect(editor.state.doc.child(0).type.name).toBe("heading");
     expect(editor.state.doc.child(0).textContent).toBe("My Note");
     expect(editor.getText()).toContain("My Note");
+    editor.destroy();
+  });
+
+  // Markup assigned in the live document runs inline handlers even when the
+  // element is never attached, before the schema can drop them.
+  it.each(["<p></p>", "<p>Replace me</p>"])("never parses pasted markup in the live document (%s)", (initial) => {
+    const { editor, getTitle, paste } = createTestEditor("Untitled", initial);
+    editor.commands.selectAll();
+    const parsedInLiveDocument: string[] = [];
+    const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
+    const spy = vi.spyOn(Element.prototype, "innerHTML", "set").mockImplementation(function (this: Element, html: string) {
+      if (this.ownerDocument === document) parsedInLiveDocument.push(html);
+      innerHTML.set!.call(this, html);
+    });
+    try {
+      expect(paste('# Trip plan\n\n<img src="x" onerror="alert(1)">\n\n- [x] Pack\n\nBody **text**')).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(parsedInLiveDocument.filter(html => html.includes("onerror"))).toEqual([]);
+    expect(getTitle()).toBe("Trip plan");
+    expect(JSON.stringify(editor.getJSON())).not.toContain("onerror");
+    expect(editor.getText()).toContain("Pack");
+    expect(editor.getText()).toContain("Body text");
     editor.destroy();
   });
 

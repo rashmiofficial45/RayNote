@@ -1,5 +1,6 @@
 import { marked, type Tokens } from "marked";
 import { noteContentToMarkdown, splitFrontmatter } from "../lib/utils";
+import { isSafeUrl } from "../lib/linkUtils";
 import type { Slice } from "@tiptap/pm/model";
 import type { Editor } from "@tiptap/core";
 
@@ -121,7 +122,109 @@ export function markdownToTipTapHtml(
 class NoteRenderer extends marked.Renderer {
   override listitem(item: Tokens.ListItem): string {
     if (item.task) normalizeTaskHeading(item);
-    return super.listitem(item);
+    const html = super.listitem(item);
+    // GitHub's Markdown needs text after the box. Keep empty tasks as tasks.
+    const empty = !item.task && /^\[([ xX])\][ \t]*(?:\n|$)/.exec(item.text);
+    return empty ? html.replace(/^(<li>\s*(?:<p>)?)\[[ xX]\]/,
+      `$1<input type="checkbox"${empty[1] === " " ? "" : ' checked=""'}>`) : html;
+  }
+
+  // Marked ends every block with a newline, which shows as an empty last line
+  // in the editor. Keep a newline that belongs to the code itself.
+  override code(token: Tokens.Code): string {
+    const html = super.code(token);
+    return token.text.endsWith("\n") ? html : html.replace(/\n(<\/code><\/pre>\n?)$/, "$1");
+  }
+}
+
+const NOTE_TAG = /^(?:a|b|blockquote|br|code|del|div|em|h[1-3]|hr|i|iframe|img|li|mark|ol|p|pre|s|span|strike|strong|table|tbody|td|tfoot|th|thead|tr|u|ul)$/i;
+
+function escapeHtml(text: string) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function literalBlock(text: string) {
+  return `<p>${escapeHtml(text.trim()).replace(/\n/g, "<br>")}</p>\n`;
+}
+
+/** Notes can't hold every Markdown or HTML construct. Show an unsupported one
+ * as its source text and keep the formatting of everything around it. */
+class NoteDocumentRenderer extends NoteRenderer {
+  private literalAnchors = 0;
+
+  constructor(private readonly usedReferences: Set<string>) { super(); }
+
+  override html(token: Tokens.HTML | Tokens.Tag): string {
+    const source = token.text;
+    // Only RayNote's own marker is an instruction. Other comments are the author's text.
+    if (/^<!--\s*raynote:/.test(source)) return source;
+    const tags = Array.from(source.matchAll(/<\/?([a-z][\w:.-]*)/gi), match => match[1]);
+    let supported = tags.length > 0 && !source.includes("<!--") && tags.every(tag => NOTE_TAG.test(tag));
+    const safeLinks = (source.match(/<a[\s>][^>]*>?/gi) ?? []).every(anchor => {
+      const href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(anchor);
+      return isSafeUrl(href?.[1] ?? href?.[2] ?? href?.[3]);
+    });
+    if (supported && !safeLinks) {
+      supported = false;
+      if (!token.block) this.literalAnchors++;
+    } else if (this.literalAnchors && /^<\/a\s*>/i.test(source)) {
+      this.literalAnchors--;
+      supported = false;
+    }
+    if (supported) return source;
+    return token.block ? literalBlock(source) : escapeHtml(source);
+  }
+
+  override link(token: Tokens.Link): string {
+    return isSafeUrl(token.href) ? super.link(token) : escapeHtml(token.raw);
+  }
+
+  // The editor has three heading levels.
+  override heading(token: Tokens.Heading): string {
+    return super.heading({ ...token, depth: Math.min(token.depth, 3) });
+  }
+
+  override def(token: Tokens.Def): string {
+    const isImage = /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(token.href);
+    const shown = this.usedReferences.has(token.tag) && (isImage || isSafeUrl(token.href));
+    return shown ? "" : literalBlock(token.raw);
+  }
+}
+
+function countCells(row: string) {
+  const inner = row.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1");
+  return inner.replace(/\\\|/g, "").split("|").length;
+}
+
+class NoteDocumentTokenizer extends marked.Tokenizer {
+  constructor(private readonly usedReferences: Set<string>) { super(); }
+
+  // Markdown drops cells past the last heading. Add empty headings for them.
+  override table(src: string): Tokens.Table | undefined {
+    const token = super.table(src);
+    if (!token) return token;
+    const [heading, divider, ...rows] = token.raw.replace(/\n+$/, "").split("\n");
+    const missing = Math.max(0, ...rows.map(countCells)) - token.header.length;
+    if (missing <= 0) return token;
+    const widen = (row: string, cell: string) => row.trimEnd().replace(/(^|[^\\])\|$/, "$1") + "|" + cell.repeat(missing);
+    const wider = super.table([widen(heading, " |"), widen(divider, "---|"), ...rows].join("\n") + "\n");
+    return wider ? { ...wider, raw: token.raw } : token;
+  }
+
+  // Remember which definitions a link uses, so the others can stay visible.
+  override reflink(src: string, links: Record<string, Pick<Tokens.Link | Tokens.Image, "href" | "title">>) {
+    return super.reflink(src, new Proxy(links, {
+      get: (target, tag, receiver) => {
+        if (typeof tag === "string" && Object.prototype.hasOwnProperty.call(target, tag)) this.usedReferences.add(tag);
+        return Reflect.get(target, tag, receiver);
+      },
+    }));
+  }
+
+  // Footnotes look like link definitions, which never appear in the output.
+  override def(src: string): Tokens.Def | undefined {
+    const token = super.def(src);
+    return token?.tag.startsWith("^") ? undefined : token;
   }
 }
 
@@ -147,7 +250,7 @@ function normalizeTaskHeading(token: Tokens.ListItem) {
  * and reparsing the full HTML, particularly expensive with embedded images. */
 export function markdownToTipTapContent(
   md: string,
-  options?: { ensureFirstLineH1?: boolean; fallbackTitle?: string }
+  options?: { ensureFirstLineH1?: boolean; fallbackTitle?: string; forNote?: boolean }
 ): HTMLElement | string {
   if (!md && !options?.fallbackTitle) return "";
 
@@ -157,12 +260,14 @@ export function markdownToTipTapContent(
   }
   if (!processedMd) return "";
 
+  const usedReferences = new Set<string>();
   // Parse using marked with GFM (GitHub Flavored Markdown)
   let html = marked.parse(processedMd, {
     gfm: true,
     breaks: true,
     async: false,
-    renderer: new NoteRenderer(),
+    renderer: options?.forNote ? new NoteDocumentRenderer(usedReferences) : new NoteRenderer(),
+    ...(options?.forNote && { tokenizer: new NoteDocumentTokenizer(usedReferences) }),
   }) as string;
 
   // Convert marked task lists into TipTap schema format:
@@ -299,7 +404,9 @@ export function markdownToTipTapContent(
 }
 
 /**
- * Converts a ProseMirror Slice (selection) into Markdown text for clipboard copying.
+ * Converts a ProseMirror Slice (selection) into readable Markdown for other apps.
+ * Text is never escaped, since most of them show it as plain text. RayNote
+ * itself pastes from the HTML copied alongside.
  * Preserves headings, bold, italic, strikethrough, underline, links, code blocks,
  * bullet lists, ordered lists, and task lists without breaking format.
  */
@@ -320,5 +427,5 @@ export function sliceToMarkdown(slice: Slice, _editorInstance?: Editor | null): 
     return { type: node.isText ? "text" : node.type?.name, attrs: node.attrs, text: node.text, marks: node.marks?.map((m: any) => ({ type: m.type?.name, attrs: m.attrs })), ...(content ? { content } : node.type?.name === "codeBlock" && node.textContent ? { content: [{ type: "text", text: node.textContent }] } : {}) };
   };
   const content = typeof slice.content.toJSON === "function" ? slice.content.toJSON() : Array.from({ length: slice.content.childCount }, (_, i) => toJSON(slice.content.child(i)));
-  return noteContentToMarkdown(JSON.stringify({ type: "doc", content }), "").trim();
+  return noteContentToMarkdown(JSON.stringify({ type: "doc", content }), "", { readable: true }).trim();
 }

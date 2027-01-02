@@ -38,6 +38,9 @@ pub fn wait_for_flush_done(attempt: u32, timeout: std::time::Duration) -> bool {
 }
 
 pub struct ToggleShortcuts(pub std::sync::Mutex<Vec<String>>);
+/// The menu bar item that shows the toggle shortcut.
+#[derive(Default)]
+pub struct ToggleMenuItem(std::sync::Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>);
 pub struct AlwaysOnTopState(pub std::sync::atomic::AtomicBool);
 
 #[tauri::command]
@@ -97,6 +100,9 @@ pub fn set_toggle_shortcut(app: tauri::AppHandle, shortcut: Option<String>) -> R
             for old in current.iter() { let _ = app.global_shortcut().register(old.as_str()); }
             return Err(error.to_string());
         }
+    }
+    if let Some(item) = app.state::<ToggleMenuItem>().0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = item.set_accelerator(desired.first());
     }
     *current = desired;
     Ok(())
@@ -562,7 +568,8 @@ pub async fn toggle_note_fullscreen(window: tauri::WebviewWindow) -> Result<bool
                 let (enabled, target_frame) = FULLSCREEN_FRAMES.with(|frames| unsafe {
                     if let Some((frame, _)) = frames.take() {
                         PANEL_FULLSCREEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                        return Ok::<_, String>((false, frame));
+                        // The display it came from may be gone.
+                        return Ok::<_, String>((false, crate::recovered_frame(frame).unwrap_or(frame)));
                     }
 
                     let screen: *mut AnyObject = msg_send![panel, screen];
@@ -1342,6 +1349,15 @@ fn note_content_to_markdown_clean(
                         if first_heading_text.trim().eq_ignore_ascii_case(title.trim()) {
                             skip_title = true;
                         }
+                    } else if first["type"] == "paragraph" {
+                        // A note can take its title from an opening paragraph, cut to 120 characters.
+                        let mut line = String::new();
+                        for node in first["content"].as_array().into_iter().flatten() {
+                            if node["type"] == "hardBreak" { break; }
+                            collect_text_only(node, &mut line);
+                        }
+                        let (line, title) = (line.trim(), title.trim());
+                        skip_title |= line == title || (title.chars().count() > 100 && line.starts_with(title));
                     }
                 }
             }
@@ -1367,27 +1383,119 @@ fn note_content_to_markdown_clean(
     })
 }
 
+// Only escape what would change the meaning. Keep these rules in step with
+// escapeMarkdownText in src/lib/utils.ts.
 fn escape_markdown_text(value: &str) -> String {
-    let mut out = String::new();
-    for c in value.chars() {
+    escape_markdown(value, false)
+}
+
+fn escape_markdown(value: &str, in_link: bool) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let blank = |c: Option<&char>| c.is_none_or(|c| c.is_whitespace());
+    let mut out = String::with_capacity(value.len());
+    // Whether only indentation, or only an ordered list number, precedes this character.
+    let (mut line_start, mut number) = (true, false);
+    for (i, &c) in chars.iter().enumerate() {
+        let next = chars.get(i + 1);
+        let previous = i.checked_sub(1).and_then(|p| chars.get(p));
+        let rest = &chars[i + 1..];
+        let escape = match c {
+            '`' | '*' | '~' | '[' | ']' => true,
+            '\\' => next.is_none_or(|n| n.is_ascii_punctuation() || *n == '\n'),
+            // Underscores inside a word never start emphasis.
+            '_' => {
+                let before = chars[..i].iter().rev().find(|c| **c != '_');
+                let after = rest.iter().find(|c| **c != '_');
+                !(before.is_some_and(|c| c.is_alphanumeric()) && after.is_some_and(|c| c.is_alphanumeric()))
+            }
+            // An address the user left as plain text would become a link.
+            ':' => !in_link && rest.starts_with(&['/', '/']),
+            '#' => blank(previous) && blank(rest.iter().find(|c| **c != '#')),
+            '.' | ')' => number && blank(next),
+            '-' | '+' | '=' if line_start => {
+                (c != '=' && blank(next))
+                    || (c != '+' && rest.iter().take_while(|c| **c != '\n').all(|c| matches!(c, '-' | '=' | ' ' | '\t')))
+            }
+            _ => false,
+        };
         match c {
-            '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"),
-            '\\' | '`' | '*' | '_' | '~' | ':' | '#' | '[' | ']' | '-' | '+' | '.' | ')'  => { out.push('\\'); out.push(c); },
-            _ => out.push(c),
+            '&' if {
+                let name = rest.strip_prefix(&['#']).unwrap_or(rest);
+                let length = name.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+                length > 0 && name.get(length) == Some(&';')
+            } => out.push_str("&amp;"),
+            '<' if next.is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?')) => out.push_str("&lt;"),
+            '>' if line_start => out.push_str("&gt;"),
+            _ => {
+                if escape { out.push('\\'); }
+                out.push(c);
+            }
         }
+        number = c.is_ascii_digit() && (number || line_start);
+        line_start = c == '\n' || (line_start && matches!(c, ' ' | '\t'));
     }
     out
 }
 
-fn wrap_markdown_mark(text: &str, delimiter: &str) -> String {
+/// The characters on either side of an inline node. None is the edge of the text.
+#[derive(Clone, Copy, Default)]
+struct Around { before: Option<char>, after: Option<char> }
+
+// Markdown ignores ** next to punctuation inside a word, as in foo**(bar)**baz,
+// and runs of the same delimiter merge. Use the HTML tag in those places.
+fn wrap_markdown_mark(text: &str, delimiter: &str, tag: &str, around: Around) -> String {
     let core = text.trim();
     if core.is_empty() { return text.to_string(); }
-    let leading = text.len() - text.trim_start().len();
-    let trailing = text.trim_end().len();
-    format!("{}{}{}{}{}", &text[..leading], delimiter, core, delimiter, &text[trailing..])
+    let (leading, rest) = text.split_at(text.len() - text.trim_start().len());
+    let trailing = &rest[core.len()..];
+    let inner = core.trim_matches(['*', '~']);
+    // Markdown engines disagree about emoji, so treat them like letters.
+    let touches = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || (!c.is_ascii() && !c.is_whitespace()));
+    let opens = !leading.is_empty() || !touches(around.before) || inner.starts_with(char::is_alphanumeric);
+    let closes = !trailing.is_empty() || !touches(around.after) || inner.ends_with(char::is_alphanumeric);
+    if !opens || !closes || (leading.is_empty() && around.before == delimiter.chars().next()) {
+        format!("{leading}<{tag}>{core}</{tag}>{trailing}")
+    } else {
+        format!("{leading}{delimiter}{core}{delimiter}{trailing}")
+    }
 }
 
-fn serialize_inline_json(node: &serde_json::Value) -> String {
+/// Neighboring text decides whether a mark can use its Markdown delimiter.
+fn serialize_inline_nodes(parent: &serde_json::Value, hard_break: &str) -> String {
+    let nodes = parent["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut out = String::new();
+    for (i, node) in nodes.iter().enumerate() {
+        if node["type"] == "hardBreak" {
+            out.push_str(hard_break);
+            continue;
+        }
+        // An exclamation mark before a link would turn it into an image.
+        if out.ends_with('!') && node["marks"].as_array().is_some_and(|m| m.iter().any(|mark| mark["type"] == "link")) {
+            out.insert(out.len() - 1, '\\');
+        }
+        // Engines disagree about two delimiters side by side, so count a marked
+        // neighbor as a letter.
+        let after = nodes.get(i + 1).filter(|next| next["type"] == "text").and_then(|next| {
+            if next["marks"].as_array().is_none_or(Vec::is_empty) { next["text"].as_str()?.chars().next() } else { Some('x') }
+        });
+        let text = serialize_inline_json(node, Around { before: out.chars().next_back(), after });
+        out.push_str(&text);
+    }
+    out
+}
+
+/// Content after an empty line would leave the list item. Mark the line, and
+/// separate it from the next block. A checkbox already marks its own line.
+fn push_list_paragraph(lines: &mut Vec<String>, children: &[serde_json::Value], index: usize, task: bool, first: &str, rest: &str) {
+    let mut text = serialize_inline_nodes(&children[index], "  \n");
+    let empty = text.is_empty();
+    if empty && (index > 0 || (!task && children.len() > 1)) { text = "<p></p>".into(); }
+    if index > 0 { lines.push(String::new()); }
+    lines.push(format!("{}{text}", if index == 0 { first } else { rest }));
+    if empty && children.get(index + 1).is_some_and(|next| next["type"] != "paragraph") { lines.push(String::new()); }
+}
+
+fn serialize_inline_json(node: &serde_json::Value, around: Around) -> String {
     if node["type"] == "image" { return export_images::markdown(node); }
     if node.get("type").and_then(|t| t.as_str()) == Some("hardBreak") { return "  \n".into(); }
     let raw = node.get("text").and_then(|t| t.as_str()).unwrap_or("");
@@ -1398,13 +1506,15 @@ fn serialize_inline_json(node: &serde_json::Value) -> String {
         let fence = "`".repeat(length);
         let pad = if raw.starts_with('`') || raw.ends_with('`') || (raw.starts_with(' ') && raw.ends_with(' ') && !raw.trim().is_empty()) { " " } else { "" };
         format!("{fence}{pad}{raw}{pad}{fence}")
-    } else { escape_markdown_text(raw) };
+    } else {
+        escape_markdown(raw, marks.is_some_and(|m| m.iter().any(|mark| mark["type"] == "link")))
+    };
     if let Some(marks) = marks {
         for mark in marks {
             match mark.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                "bold" => text = wrap_markdown_mark(&text, "**"),
-                "italic" => text = wrap_markdown_mark(&text, "*"),
-                "strike" => text = wrap_markdown_mark(&text, "~~"),
+                "bold" => text = wrap_markdown_mark(&text, "**", "strong", around),
+                "italic" => text = wrap_markdown_mark(&text, "*", "em", around),
+                "strike" => text = wrap_markdown_mark(&text, "~~", "s", around),
                 "underline" => text = format!("<u>{text}</u>"),
                 "highlight" => text = format!("<mark>{text}</mark>"),
                 "link" => {
@@ -1458,16 +1568,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                 }
             }
             "paragraph" => {
-                let mut p_text = String::new();
-                if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
-                    for child in content {
-                        if matches!(child["type"].as_str(), Some("text" | "image")) {
-                            p_text.push_str(&serialize_inline_json(child));
-                        } else {
-                            json_doc_to_markdown_recursive(child, &mut p_text, indent);
-                        }
-                    }
-                }
+                let p_text = serialize_inline_nodes(node, "  \n");
                 out.push_str(indent);
                 out.push_str(&p_text);
                 out.push_str("\n\n");
@@ -1475,18 +1576,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
             "heading" => {
                 let level = node.get("attrs").and_then(|a| a.get("level")).and_then(|l| l.as_u64()).unwrap_or(1);
                 let hashes = "#".repeat(level.clamp(1, 6) as usize);
-                let mut h_text = String::new();
-                if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
-                    for child in content {
-                        if child["type"] == "hardBreak" {
-                            h_text.push_str("<br>");
-                        } else if matches!(child["type"].as_str(), Some("text" | "image")) {
-                            h_text.push_str(&serialize_inline_json(child));
-                        } else {
-                            json_doc_to_markdown_recursive(child, &mut h_text, indent);
-                        }
-                    }
-                }
+                let h_text = serialize_inline_nodes(node, "<br>");
                 out.push_str(&format!("{}{} {}\n\n", indent, hashes, h_text.trim()));
             }
             "bulletList" => {
@@ -1500,18 +1590,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                                     json_doc_to_markdown_recursive(child, &mut heading, "");
                                     item_lines.push(format!("{}- {}", indent, heading.trim_end()));
                                 } else if child["type"] == "paragraph" {
-                                    let mut line_text = String::new();
-                                    if let Some(inline) = child.get("content").and_then(|c| c.as_array()) {
-                                        for in_node in inline {
-                                            line_text.push_str(&serialize_inline_json(in_node));
-                                        }
-                                    }
-                                    if idx == 0 {
-                                        item_lines.push(format!("{}- {}", indent, line_text));
-                                    } else {
-                                        item_lines.push(String::new());
-                                        item_lines.push(format!("{}  {}", indent, line_text));
-                                    }
+                                    push_list_paragraph(&mut item_lines, item_children, idx, false, &format!("{indent}- "), &format!("{indent}  "));
                                 } else {
                                     let mut sub_out = String::new();
                                     let next_indent = format!("{}  ", indent);
@@ -1541,18 +1620,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                                     json_doc_to_markdown_recursive(child, &mut heading, "");
                                     item_lines.push(format!("{}{}{}", indent, prefix, heading.trim_end()));
                                 } else if child["type"] == "paragraph" {
-                                    let mut line_text = String::new();
-                                    if let Some(inline) = child.get("content").and_then(|c| c.as_array()) {
-                                        for in_node in inline {
-                                            line_text.push_str(&serialize_inline_json(in_node));
-                                        }
-                                    }
-                                    if idx == 0 {
-                                        item_lines.push(format!("{}{}{}", indent, prefix, line_text));
-                                    } else {
-                                        item_lines.push(String::new());
-                                        item_lines.push(format!("{}{}{}", indent, indent_prefix, line_text));
-                                    }
+                                    push_list_paragraph(&mut item_lines, item_children, idx, false, &format!("{indent}{prefix}"), &format!("{indent}{indent_prefix}"));
                                 } else {
                                     let mut sub_out = String::new();
                                     let next_indent = format!("{}{}", indent, indent_prefix);
@@ -1580,18 +1648,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                                     json_doc_to_markdown_recursive(child, &mut heading, "");
                                     item_lines.push(format!("{}- {} {}", indent, box_str, heading.trim_end()));
                                 } else if child["type"] == "paragraph" {
-                                    let mut line_text = String::new();
-                                    if let Some(inline) = child.get("content").and_then(|c| c.as_array()) {
-                                        for in_node in inline {
-                                            line_text.push_str(&serialize_inline_json(in_node));
-                                        }
-                                    }
-                                    if idx == 0 {
-                                        item_lines.push(format!("{}- {} {}", indent, box_str, line_text));
-                                    } else {
-                                        item_lines.push(String::new());
-                                        item_lines.push(format!("{}  {}", indent, line_text));
-                                    }
+                                    push_list_paragraph(&mut item_lines, item_children, idx, true, &format!("{indent}- {box_str} "), &format!("{indent}  "));
                                 } else {
                                     let mut sub_out = String::new();
                                     let next_indent = format!("{}  ", indent);
@@ -1612,7 +1669,14 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                 collect_text_only(node, &mut code);
                 let longest_run = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
                 let fence = "`".repeat(longest_run.max(2) + 1);
-                out.push_str(&format!("{}{}{}\n{}\n{}{}\n\n", indent, fence, lang, code, indent, fence));
+                out.push_str(&format!("{indent}{fence}{lang}\n"));
+                // Inside a list, unindented code would end the list item.
+                for line in code.split('\n') {
+                    if !line.is_empty() { out.push_str(indent); }
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                out.push_str(&format!("{indent}{fence}\n\n"));
             }
             "blockquote" => {
                 let mut bq_text = String::new();
@@ -1692,7 +1756,7 @@ fn json_doc_to_markdown_recursive(node: &serde_json::Value, out: &mut String, in
                 }
             }
             "text" => {
-                out.push_str(&serialize_inline_json(node));
+                out.push_str(&serialize_inline_json(node, Around::default()));
             }
             _ => {
                 if let Some(content) = node.get("content").and_then(|c| c.as_array()) {
@@ -1724,9 +1788,12 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
 
     if visible {
         let toggle_i = MenuItemBuilder::with_id("toggle", "Toggle Notes")
-            .accelerator("CmdOrCtrl+Shift+Space")
             .build(&app)
             .map_err(|e| e.to_string())?;
+        // Show the shortcut in use. set_toggle_shortcut updates it after a change.
+        let shortcut = app.state::<ToggleShortcuts>().0.lock().unwrap_or_else(|e| e.into_inner()).first().cloned();
+        let _ = toggle_i.set_accelerator(shortcut);
+        *app.state::<ToggleMenuItem>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(toggle_i.clone());
         // ⇧⌘N toggles the panel. New Note uses the editor's configurable shortcut.
         let new_i = MenuItemBuilder::with_id("new", "New Note")
             .build(&app)

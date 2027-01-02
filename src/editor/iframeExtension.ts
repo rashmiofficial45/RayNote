@@ -52,6 +52,10 @@ export function normalizeEmbedUrl(url: string | null): string {
   }
 }
 
+/** Embeds never get access to the camera, microphone, or location,
+ * whatever the pasted or imported markup asks for. */
+const EMBED_FEATURES = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+
 export const IframeExtension = Node.create<IframeOptions>({
   name: "iframe",
   group: "block",
@@ -90,11 +94,8 @@ export const IframeExtension = Node.create<IframeOptions>({
         parseHTML: () => this.options.allowFullscreen,
       },
       allow: {
-        default:
-          "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
-        parseHTML: (element) =>
-          element.getAttribute("allow") ||
-          "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
+        default: EMBED_FEATURES,
+        parseHTML: () => EMBED_FEATURES,
       },
       title: {
         default: "Embedded content",
@@ -120,8 +121,7 @@ export const IframeExtension = Node.create<IframeOptions>({
             allowfullscreen:
               el.hasAttribute("allowfullscreen") || this.options.allowFullscreen,
             allow:
-              el.getAttribute("allow") ||
-              "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
+              EMBED_FEATURES,
             title: el.getAttribute("title") || "Embedded content",
           };
         },
@@ -143,8 +143,7 @@ export const IframeExtension = Node.create<IframeOptions>({
           class: "notefast-embed-iframe",
           referrerpolicy: "strict-origin-when-cross-origin",
           allow:
-            HTMLAttributes.allow ||
-            "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
+            EMBED_FEATURES,
           allowfullscreen: this.options.allowFullscreen ? "true" : undefined,
           frameborder: "0",
         }),

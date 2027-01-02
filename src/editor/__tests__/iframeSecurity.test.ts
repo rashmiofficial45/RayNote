@@ -31,3 +31,12 @@ describe('Iframe embed boundary', () => {
     expect(frame?.getAttribute('sandbox')).not.toContain('allow-same-origin');
   });
 });
+
+it('never grants device access an embed asks for', () => {
+  setup('<iframe src="https://example.com/x" allow="camera *; microphone *; geolocation *"></iframe>');
+  expect(editor.getHTML()).toContain('https://example.com/x');
+  expect(editor.getHTML()).not.toMatch(/camera|microphone|geolocation/);
+  // Notes saved by earlier versions can already hold the attribute.
+  editor.commands.setContent({ type: 'doc', content: [{ type: 'iframe', attrs: { src: 'https://example.com/x', allow: 'camera *' } }] });
+  expect(editor.getHTML()).not.toContain('camera');
+});

@@ -18,8 +18,9 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Step, StepResult } from "@tiptap/pm/transform";
-import { DOMParser } from "@tiptap/pm/model";
-import { markdownToTipTapHtml } from "./markdownUtils";
+import { DOMParser, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
+import { isMarkdownContent, markdownToTipTapContent } from "./markdownUtils";
+import { isSafeUrl, normalizeUrl } from "../lib/linkUtils";
 
 export interface PasteTitleOptions {
   getCurrentTitle?: () => string;
@@ -109,10 +110,13 @@ export function extractAutoTitleAndBody(rawText: string): {
   // 2. Strip simple inline Markdown
   // Links: [text](url) -> text
   cleanTitle = cleanTitle.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  // Underscores inside a word, as in snake_case, and spaced asterisks are text.
   // Bold: **text** or __text__
-  cleanTitle = cleanTitle.replace(/(\*\*|__)(.*?)\1/g, "$2");
+  cleanTitle = cleanTitle.replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+    .replace(/(^|[^\p{L}\p{N}_])__([^\s_](?:.*?[^\s_])?)__(?![\p{L}\p{N}_])/gu, "$1$2");
   // Italic: *text* or _text_
-  cleanTitle = cleanTitle.replace(/(\*|_)(.*?)\1/g, "$2");
+  cleanTitle = cleanTitle.replace(/\*([^\s*](?:.*?[^\s*])?)\*/g, "$1")
+    .replace(/(^|[^\p{L}\p{N}_])_([^\s_](?:.*?[^\s_])?)_(?![\p{L}\p{N}_])/gu, "$1$2");
   // Strikethrough: ~~text~~
   cleanTitle = cleanTitle.replace(/~~(.*?)~~/g, "$1");
   // Inline code: `text`
@@ -133,6 +137,31 @@ export function extractAutoTitleAndBody(rawText: string): {
     title: cleanTitle,
     bodyMarkdown: lines.slice(firstLineIdx).join("\n"),
   };
+}
+
+/** Text without Markdown keeps its characters and indentation. Blank lines
+ * separate paragraphs and web addresses become links. */
+function plainTextBlocks(text: string, schema: Schema): ProseMirrorNode[] {
+  const { paragraph, hardBreak } = schema.nodes;
+  const inline = (line: string) => {
+    const nodes: ProseMirrorNode[] = [];
+    let end = 0;
+    for (const match of line.matchAll(/(?:https?:\/\/|www\.)[^\s<>"]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gi)) {
+      let address = match[0].replace(/[.,;:!?'\]]+$/, "");
+      if (address.endsWith(")") && !address.includes("(")) address = address.replace(/[).,;:!?]+$/, "");
+      const isWeb = /^(?:https?:\/\/|www\.)/i.test(address);
+      const href = isWeb ? normalizeUrl(address) : `mailto:${address}`;
+      if (!isSafeUrl(href)) continue;
+      if (match.index > end) nodes.push(schema.text(line.slice(end, match.index)));
+      nodes.push(schema.text(address, [schema.marks.link.create({ href })]));
+      end = match.index + address.length;
+    }
+    if (end < line.length) nodes.push(schema.text(line.slice(end)));
+    return nodes;
+  };
+  return text.trimEnd().split(/\n[ \t]*\n(?:[ \t]*\n)*/).map(block =>
+    paragraph.create(null, block.split("\n").flatMap((line, index) =>
+      index ? [hardBreak.create(), ...inline(line)] : inline(line))));
 }
 
 export const pasteTitlePluginKey = new PluginKey("pasteTitle");
@@ -205,13 +234,17 @@ export const PasteTitleExtension = Extension.create<PasteTitleOptions>({
             // Preserve the first line in the body as well as using it for the title.
             const nodesToInsert: any[] = [];
 
-            if (bodyMarkdown.trim().length > 0) {
-              const html = markdownToTipTapHtml(bodyMarkdown);
-              const div = document.createElement("div");
-              div.innerHTML = html;
-              const parsedDoc = DOMParser.fromSchema(view.state.schema).parse(div);
-              for (let i = 0; i < parsedDoc.childCount; i++) {
-                nodesToInsert.push(parsedDoc.child(i));
+            if (!isMarkdownContent(bodyMarkdown)) {
+              nodesToInsert.push(...plainTextBlocks(bodyMarkdown, view.state.schema));
+            } else {
+              // Parse the converter's inert DOM directly. Assigning pasted markup
+              // to innerHTML in the live document would run its inline handlers.
+              const body = markdownToTipTapContent(bodyMarkdown, { forNote: true });
+              if (typeof body !== "string") {
+                const parsedDoc = DOMParser.fromSchema(view.state.schema).parse(body);
+                for (let i = 0; i < parsedDoc.childCount; i++) {
+                  nodesToInsert.push(parsedDoc.child(i));
+                }
               }
             }
 

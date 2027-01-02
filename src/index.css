@@ -355,9 +355,9 @@
 }
 
 /* ── Base ─────────────────────────────────────────────── */
+/* Tailwind's base layer already resets margin and padding. An unlayered reset
+   here would override every spacing utility. */
 * {
-  margin: 0;
-  padding: 0;
   box-sizing: border-box;
 }
 
@@ -1883,7 +1883,8 @@ pre.notefast-code-block:hover {
   transition: color 0.12s ease, text-decoration-color 0.12s ease;
   overflow-wrap: anywhere !important;
   word-break: break-all !important;
-  white-space: normal !important;
+  /* Keep the editor's break-spaces. Collapsing would drop a space typed at the end of a link. */
+  white-space: inherit !important;
   max-width: 100%;
 }
 
