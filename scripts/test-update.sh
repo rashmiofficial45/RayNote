@@ -53,11 +53,14 @@ else
   mkdir "$work/feed"
   cp "$source/rayNote.app.tar.gz" "$work/feed/"
   python3 -u - "$work" <<'PY' &
-import functools, http.server, json, pathlib, sys
+import functools, http.server, json, pathlib, socketserver, sys
 work = pathlib.Path(sys.argv[1])
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=work / "feed")
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-base = f"http://127.0.0.1:{server.server_port}"
+# Not HTTPServer: it looks up this machine's name first, which can take longer
+# than the update itself on a CI Mac.
+server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+server.daemon_threads = True
+base = f"http://127.0.0.1:{server.server_address[1]}"
 feed = json.loads((work / "latest.json").read_text())
 for platform in feed["platforms"].values():
     platform["url"] = f"{base}/rayNote.app.tar.gz"
@@ -68,7 +71,11 @@ server.serve_forever()
 PY
   server=$!
   disown "$server"
-  for _ in {1..100}; do [[ -f "$work/address" ]] && break; sleep 0.1; done
+  for _ in {1..600}; do
+    if [[ -f "$work/address" ]] || ! kill -0 "$server" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  [[ -f "$work/address" ]] || { echo "::error::The local test server did not start."; exit 1; }
   feed=$(cat "$work/address")
 fi
 
