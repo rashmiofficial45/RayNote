@@ -1,6 +1,6 @@
 [package]
 name = "raynote"
-version = "0.1.14"
+version = "0.1.15"
 description = "RayNote — A minimal, always-on-top note-taking app for macOS (Raycast Notes style)"
 authors = ["Rashmi Ranjan Parija"]
 edition = "2021"
