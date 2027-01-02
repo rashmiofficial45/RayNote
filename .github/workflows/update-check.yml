@@ -4,8 +4,11 @@ name: Check app updates
 # release workflow's own update test works before a release depends on it.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
+  # A new pull request can only reuse dependencies compiled on main.
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/actions/rust-cache/**
       - .github/workflows/release.yml
       - .github/workflows/update-check.yml
       - scripts/test-update.sh
@@ -13,6 +16,8 @@ on:
       - src-tauri/Cargo.toml
       - src-tauri/src/updates.rs
       - src-tauri/tauri.conf.json
+  pull_request:
+    paths: *paths
 
 permissions:
   contents: read
@@ -32,6 +37,9 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       RUSTUP_TOOLCHAIN: '1.98.1'
+      # Smaller, quicker builds. Failures still show file and line.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,6 +47,7 @@ jobs:
           persist-credentials: false
       - name: Install the Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: ./.github/actions/rust-cache
       - name: Update from the public feed
         run: bash scripts/test-update.sh --live
       - name: Update from release files, as the release workflow does

@@ -46,11 +46,15 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       RUSTUP_TOOLCHAIN: '1.98.1'
+      # Smaller, quicker builds. Failures still show file and line.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: ./.github/actions/rust-cache
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
