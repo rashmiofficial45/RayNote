@@ -409,6 +409,31 @@ pub(crate) fn hide_main_panel<R: tauri::Runtime>(panel: &tauri_nspanel::PanelHan
     restore_previous_app();
 }
 
+/// The usable area of every connected display. Call on the main thread.
+#[cfg(target_os = "macos")]
+fn visible_screen_frames() -> Vec<window_geometry::Frame> {
+    use objc2::{msg_send, runtime::AnyObject};
+    // SAFETY: AppKit returns an array of live NSScreen objects, used only here.
+    unsafe {
+        let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+        let count: usize = msg_send![screens, count];
+        (0..count).map(|index| {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+            let rect: tauri_nspanel::objc2_foundation::NSRect = msg_send![screen, visibleFrame];
+            (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height)
+        }).collect()
+    }
+}
+
+/// Keeps a window frame within reach if its display has gone away.
+#[cfg(target_os = "macos")]
+pub(crate) fn recovered_frame(frame: tauri_nspanel::objc2_foundation::NSRect) -> Option<tauri_nspanel::objc2_foundation::NSRect> {
+    use tauri_nspanel::objc2_foundation::{NSPoint, NSRect, NSSize};
+    window_geometry::recover_frame(
+        (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height), &visible_screen_frames(),
+    ).map(|(x, y, width, height)| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)))
+}
+
 #[cfg(target_os = "macos")]
 fn setup_macos_panel(app: &tauri::App) {
     remember_frontmost_app();
@@ -446,14 +471,7 @@ fn setup_macos_panel(app: &tauri::App) {
 
             // Cocoa screen coordinates and saved frames share a bottom-left origin.
             // Keep valid placements, including displays left of the primary screen.
-            let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
-            let count: usize = msg_send![screens, count];
-            let mut visible_frames = Vec::with_capacity(count);
-            for index in 0..count {
-                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
-                let rect: tauri_nspanel::objc2_foundation::NSRect = msg_send![screen, visibleFrame];
-                visible_frames.push((rect.origin.x, rect.origin.y, rect.size.width, rect.size.height));
-            }
+            let visible_frames = visible_screen_frames();
             let (x, y, w, h) = window_geometry::reachable_frame(
                 (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height), &visible_frames);
             frame.origin.x = x; frame.origin.y = y; frame.size.width = w; frame.size.height = h;
@@ -541,6 +559,11 @@ fn show_and_focus_main_panel_inner<R: tauri::Runtime>(manager: &impl Manager<R>)
                         let _: () = msg_send![ns_panel, setLevel: level];
                         let _: () = msg_send![ns_panel, setFloatingPanel: is_always_on_top];
                         let _: () = msg_send![ns_panel, setAlphaValue: 1.0_f64];
+                        // A display can be unplugged while the note is hidden.
+                        let frame: tauri_nspanel::objc2_foundation::NSRect = msg_send![ns_panel, frame];
+                        if let Some(frame) = recovered_frame(frame) {
+                            let _: () = msg_send![ns_panel, setFrame: frame, display: false];
+                        }
                         let _: () = msg_send![ns_panel, orderFrontRegardless];
                         let _: () = msg_send![ns_panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
                         focus_panel_content(ns_panel);
@@ -788,6 +811,7 @@ pub fn run() {
             let defaults = vec!["Shift+CommandOrControl+Space".to_string(), "CommandOrControl+Shift+N".to_string()];
             for shortcut in &defaults { let _ = app.global_shortcut().register(shortcut.as_str()); }
             app.manage(commands::ToggleShortcuts(std::sync::Mutex::new(defaults)));
+            app.manage(commands::ToggleMenuItem::default());
             app.manage(commands::AlwaysOnTopState(std::sync::atomic::AtomicBool::new(true)));
             for arg in std::env::args() { commands::route_note_link(app.handle(), &arg); }
 

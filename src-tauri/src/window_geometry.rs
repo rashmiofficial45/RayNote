@@ -14,6 +14,22 @@ pub fn reachable_frame(frame: Frame, screens: &[Frame]) -> Frame {
      frame.1.clamp(screen.1, screen.1 + screen.3 - h), w, h)
 }
 
+/// Returns a frame on screen when too little of this one is left to grab, for
+/// example after its display was unplugged. A window the user parked partly
+/// past an edge stays where it is.
+pub fn recover_frame(frame: Frame, screens: &[Frame]) -> Option<Frame> {
+    const GRAB_WIDTH: f64 = 80.0;
+    const GRAB_HEIGHT: f64 = 40.0;
+    // Cocoa's origin is the bottom left. The title bar is at the top.
+    let top = frame.1 + frame.3;
+    let reachable = screens.iter().any(|screen| {
+        let width = (frame.0 + frame.2).min(screen.0 + screen.2) - frame.0.max(screen.0);
+        let height = top.min(screen.1 + screen.3) - (top - GRAB_HEIGHT).max(screen.1);
+        width >= GRAB_WIDTH && height >= GRAB_HEIGHT / 2.0
+    });
+    (!reachable && !screens.is_empty()).then(|| reachable_frame(frame, screens))
+}
+
 // During a drag, stop the moving edge at the desktop boundary. Restoring
 // a saved window instead translates the entire frame (reachable_frame).
 pub fn resize_frame((x, y, w, h): Frame, screen: Frame) -> Frame {
@@ -46,6 +62,18 @@ mod tests {
     }
     #[test] fn detached_display_is_recovered() {
         assert_eq!(reachable_frame((2500.0, 100.0, 380.0, 600.0), &[(0.0, 0.0, 1440.0, 900.0)]), (1060.0, 100.0, 380.0, 600.0));
+    }
+    #[test] fn only_unreachable_windows_move() {
+        let laptop = (0.0, 0.0, 1440.0, 900.0);
+        // Left on a display that is gone.
+        assert_eq!(recover_frame((2500.0, 100.0, 380.0, 600.0), &[laptop]), Some((1060.0, 100.0, 380.0, 600.0)));
+        // The title bar is above the display.
+        assert_eq!(recover_frame((100.0, 600.0, 380.0, 600.0), &[laptop]), Some((100.0, 300.0, 380.0, 600.0)));
+        // Parked partly off the right and bottom edges, but easy to drag back.
+        assert_eq!(recover_frame((1300.0, 100.0, 380.0, 600.0), &[laptop]), None);
+        assert_eq!(recover_frame((100.0, -400.0, 380.0, 600.0), &[laptop]), None);
+        assert_eq!(recover_frame((-900.0, 100.0, 380.0, 600.0), &[(-1200.0, 0.0, 1200.0, 900.0), laptop]), None);
+        assert_eq!(recover_frame((2500.0, 100.0, 380.0, 600.0), &[]), None);
     }
     #[test] fn oversized_frame_fits_current_screen() {
         assert_eq!(reachable_frame((0.0, 0.0, 2000.0, 1500.0), &[(0.0, 25.0, 1440.0, 875.0)]), (0.0, 25.0, 1440.0, 875.0));

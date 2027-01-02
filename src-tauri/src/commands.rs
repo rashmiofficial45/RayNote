@@ -38,6 +38,9 @@ pub fn wait_for_flush_done(attempt: u32, timeout: std::time::Duration) -> bool {
 }
 
 pub struct ToggleShortcuts(pub std::sync::Mutex<Vec<String>>);
+/// The menu bar item that shows the toggle shortcut.
+#[derive(Default)]
+pub struct ToggleMenuItem(std::sync::Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>);
 pub struct AlwaysOnTopState(pub std::sync::atomic::AtomicBool);
 
 #[tauri::command]
@@ -97,6 +100,9 @@ pub fn set_toggle_shortcut(app: tauri::AppHandle, shortcut: Option<String>) -> R
             for old in current.iter() { let _ = app.global_shortcut().register(old.as_str()); }
             return Err(error.to_string());
         }
+    }
+    if let Some(item) = app.state::<ToggleMenuItem>().0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = item.set_accelerator(desired.first());
     }
     *current = desired;
     Ok(())
@@ -562,7 +568,8 @@ pub async fn toggle_note_fullscreen(window: tauri::WebviewWindow) -> Result<bool
                 let (enabled, target_frame) = FULLSCREEN_FRAMES.with(|frames| unsafe {
                     if let Some((frame, _)) = frames.take() {
                         PANEL_FULLSCREEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                        return Ok::<_, String>((false, frame));
+                        // The display it came from may be gone.
+                        return Ok::<_, String>((false, crate::recovered_frame(frame).unwrap_or(frame)));
                     }
 
                     let screen: *mut AnyObject = msg_send![panel, screen];
@@ -1781,9 +1788,12 @@ pub fn set_menu_bar_visible(app: tauri::AppHandle, visible: bool) -> Result<(), 
 
     if visible {
         let toggle_i = MenuItemBuilder::with_id("toggle", "Toggle Notes")
-            .accelerator("CmdOrCtrl+Shift+Space")
             .build(&app)
             .map_err(|e| e.to_string())?;
+        // Show the shortcut in use. set_toggle_shortcut updates it after a change.
+        let shortcut = app.state::<ToggleShortcuts>().0.lock().unwrap_or_else(|e| e.into_inner()).first().cloned();
+        let _ = toggle_i.set_accelerator(shortcut);
+        *app.state::<ToggleMenuItem>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(toggle_i.clone());
         // ⇧⌘N toggles the panel. New Note uses the editor's configurable shortcut.
         let new_i = MenuItemBuilder::with_id("new", "New Note")
             .build(&app)
