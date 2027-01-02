@@ -1,6 +1,6 @@
 [package]
 name = "raynote"
-version = "0.1.15"
+version = "0.1.16"
 description = "RayNote — A minimal, always-on-top note-taking app for macOS (Raycast Notes style)"
 authors = ["Rashmi Ranjan Parija"]
 edition = "2021"
@@ -34,6 +34,12 @@ objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSApplication", "NSP
 block2 = "0.6"
 tauri-nspanel = "2.1"
 tauri-plugin-updater = "2.14.1"
+# Same version the updater uses, to name its client type.
+reqwest = { version = "0.13", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tauri = { version = "2.13.1", features = ["test"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [profile.release]
 codegen-units = 1

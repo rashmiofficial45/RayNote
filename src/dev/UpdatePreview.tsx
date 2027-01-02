@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Command, Copy, Moon, Sun, Trash2 } from "lucide-react";
 import { SoftwareUpdates } from "../components/SoftwareUpdates";
 import { UpdateBanner, UpdateIndicator } from "../components/UpdateBanner";
+import { WhatsNewDialog } from "../components/WhatsNew";
 import { applyAccent, applyThemeMode, getStoredAccent } from "../lib/theme";
 import "./updatePreview.css";
 
@@ -13,6 +14,7 @@ const choices = [
   { id: "streaming", label: "Unknown size" },
   { id: "downloading", label: "Downloading" },
   { id: "verifying", label: "Verifying" },
+  { id: "ready", label: "Ready" },
   { id: "installing", label: "Installing" },
   { id: "current", label: "Up to date" },
 ] as const;
@@ -22,6 +24,7 @@ const states = {
   streaming: { kind: "downloading", version: VERSION, downloaded: 3200000 },
   downloading: { kind: "downloading", version: VERSION, percent: 64, downloaded: 9900000, total: 15454025 },
   verifying: { kind: "verifying", version: VERSION },
+  ready: { kind: "ready", version: VERSION, notes },
   installing: { kind: "installing", version: VERSION },
   current: { kind: "current" },
 } as const;
@@ -31,6 +34,7 @@ export default function UpdatePreview() {
   const [stage, setStage] = useState<Stage>(() => choices.find(({ id }) => id === options.get("state"))?.id ?? "available");
   const [theme, setTheme] = useState<"dark" | "light">(() => options.get("theme") === "light" ? "light" : "dark");
   const [dismissed, setDismissed] = useState(() => options.get("dismissed") === "1");
+  const [whatsNewOpen, setWhatsNewOpen] = useState(() => options.get("whatsnew") === "1");
   const settingsRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -40,7 +44,8 @@ export default function UpdatePreview() {
 
   function selectStage(next: Stage) {
     setStage(next);
-    if (next === "available") setDismissed(false);
+    if (next === "available" || next === "ready") setDismissed(false);
+    if (next === "current") setWhatsNewOpen(true);
   }
 
   function viewUpdate() {
@@ -78,14 +83,14 @@ export default function UpdatePreview() {
             <div className="update-preview-lights" aria-hidden="true"><span /><span /></div>
             <div className="title-text">
               <span className="title-text-content">Release plan</span>
-              {stage !== "current" && (dismissed || stage !== "available") &&
+              {stage !== "current" && (dismissed || (stage !== "available" && stage !== "ready")) &&
                 <UpdateIndicator version={VERSION} onView={viewUpdate} />}
             </div>
             <div className="update-preview-note-tools" aria-hidden="true">
               <Copy size={15} /><Trash2 size={15} /><Command size={15} />
             </div>
           </div>
-          {stage === "available" && !dismissed && <UpdateBanner version={VERSION} onView={viewUpdate} onLater={() => setDismissed(true)} />}
+          {(stage === "available" || stage === "ready") && !dismissed && <UpdateBanner version={VERSION} ready={stage === "ready"} onView={viewUpdate} onRestart={() => setStage("installing")} onLater={() => setDismissed(true)} />}
           <div className="update-preview-note-content" data-scroll-container>
             <div className="tiptap" contentEditable suppressContentEditableWarning aria-label="Sample note">
               <h1>Release checklist</h1>
@@ -124,6 +129,7 @@ export default function UpdatePreview() {
           </div>
         </div>
       </div>
+      {whatsNewOpen && <WhatsNewDialog onClose={() => setWhatsNewOpen(false)} />}
     </main>
   );
 }

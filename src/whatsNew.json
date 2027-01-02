@@ -1,0 +1,17 @@
+{
+  "version": "0.1.16",
+  "items": [
+    {
+      "title": "Updates that arrive on their own",
+      "description": "RayNote downloads new versions when you open it. Restart when you’re ready, or just quit: the update installs as RayNote closes."
+    },
+    {
+      "title": "See what’s new",
+      "description": "After each update, this screen shows what changed. Find it again in Settings → About."
+    },
+    {
+      "title": "No more stuck downloads",
+      "description": "If one download server doesn’t answer, RayNote moves to the next one in seconds."
+    }
+  ]
+}
