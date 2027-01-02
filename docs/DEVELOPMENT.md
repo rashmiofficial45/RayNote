@@ -190,7 +190,7 @@ python3 scripts/release-assets.py validate-tag "$TAG" &&
 
 Download the [universal DMG](https://raynote.rashmiranjanparija.in/download). Compare `shasum -a 256 ~/Downloads/rayNote.dmg` with that release's `SHA256SUMS`. Open the image, drag RayNote to Applications, then launch it from Applications. If macOS blocks the launch, and you've verified the source, open **System Settings → Privacy & Security → Open Anyway** and confirm. Keep Gatekeeper enabled. macOS or device management policy may require approval again after an update. [Apple’s approval instructions](https://support.apple.com/en-us/102445)
 
-Existing users need the first updater-enabled DMG once. After that, the app checks shortly after opening and every six hours while running. **Settings → About → Software Updates** shows release notes, download progress, and **Update & Restart**. The app verifies the HTTPS download and saves pending edits before restarting.
+Existing users need the first updater-enabled DMG once. After that, the app checks shortly after opening, every six hours while running, and when its window is opened after an hour or more. A new version is downloaded and verified automatically, then installed when the user chooses **Restart** or quits. If RayNote cannot replace itself without an administrator, it offers **Update & Restart** instead. **Settings → About → Software Updates** shows release notes and download progress. `scripts/test-update.sh --live` updates a temporary copy of the previous public version with the same code. The app verifies the HTTPS download and saves pending edits before restarting.
 
 **Verify a public upgrade**
 

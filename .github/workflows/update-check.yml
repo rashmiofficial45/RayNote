@@ -1,0 +1,48 @@
+name: Check app updates
+
+# Proves on both kinds of Mac that the public update installs, and that the
+# release workflow's own update test works before a release depends on it.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/update-check.yml
+      - scripts/test-update.sh
+      - src-tauri/Cargo.lock
+      - src-tauri/Cargo.toml
+      - src-tauri/src/updates.rs
+      - src-tauri/tauri.conf.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      RUSTUP_TOOLCHAIN: '1.98.1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Update from the public feed
+        run: bash scripts/test-update.sh --live
+      - name: Update from release files, as the release workflow does
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" \
+            --pattern latest.json --pattern rayNote.app.tar.gz
+          bash scripts/test-update.sh "$RUNNER_TEMP/assets"
