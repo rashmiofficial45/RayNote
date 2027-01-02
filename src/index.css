@@ -355,9 +355,9 @@
 }
 
 /* ── Base ─────────────────────────────────────────────── */
+/* Tailwind's base layer already resets margin and padding. An unlayered reset
+   here would override every spacing utility. */
 * {
-  margin: 0;
-  padding: 0;
   box-sizing: border-box;
 }
 

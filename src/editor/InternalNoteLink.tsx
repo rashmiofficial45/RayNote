@@ -1,6 +1,6 @@
 import { Extension, ReactRenderer } from "@tiptap/react";
 import { PluginKey } from "@tiptap/pm/state";
-import Suggestion, { SuggestionProps, SuggestionKeyDownProps, SuggestionOptions } from "@tiptap/suggestion";
+import Suggestion, { exitSuggestion, SuggestionProps, SuggestionKeyDownProps, SuggestionOptions } from "@tiptap/suggestion";
 
 import { Editor, Range } from "@tiptap/core";
 import tippy, { Instance as TippyInstance } from "tippy.js";
@@ -12,6 +12,13 @@ import { createInternalNoteUrl } from "../lib/linkUtils";
 import { getLinkSuggestions, useLinkWindow, type InternalNoteListProps, type InternalNoteItem } from "./noteLinkPages";
 
 export const internalNoteLinkPluginKey = new PluginKey("internalNoteLink");
+
+/** Block selection handles Escape before the picker's own plugin can. */
+export function dismissNoteLinkPicker(editor: Editor | undefined): boolean {
+  if (!editor || editor.isDestroyed || !internalNoteLinkPluginKey.getState(editor.state)?.active) return false;
+  exitSuggestion(editor.view, internalNoteLinkPluginKey);
+  return true;
+}
 export type { InternalNoteItem, InternalNoteListProps } from "./noteLinkPages";
 
 export interface InternalNoteListRef {

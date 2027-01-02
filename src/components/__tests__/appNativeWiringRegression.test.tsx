@@ -119,6 +119,14 @@ describe('App native wiring and Escape precedence', () => {
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     expect(db.hideWindow).toHaveBeenCalledTimes(1);
   });
+  it.each(['raynote-link-popover', 'crop-overlay', 'editor-context-menu', 'code-lang-search-box'])(
+    'leaves Escape to an open %s', async className => {
+      localStorage.setItem('notefast_esc_loses_focus', 'false'); await act(async () => root.render(<App />));
+      const overlay = document.createElement('div'); overlay.className = className; document.body.append(overlay);
+      const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      await escape(); expect(db.hideWindow).not.toHaveBeenCalled();
+      overlay.remove(); await escape(); expect(db.hideWindow).toHaveBeenCalledTimes(1);
+    });
   it('keeps the window visible when Escape only drops focus (B20)', async () => {
     localStorage.setItem('notefast_esc_loses_focus', 'true'); await act(async () => root.render(<App />));
     const input = host.querySelector('textarea')!; input.focus();

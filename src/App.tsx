@@ -61,6 +61,7 @@ import type { Editor } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { smartToggleMark } from "./editor/formatMemory";
 import { dismissSlashCommand } from "./editor/SlashCommand";
+import { dismissNoteLinkPicker } from "./editor/InternalNoteLink";
 import { prepareImport, type PreparedImport } from "./editor/importDocument";
 import { ImportAttachmentsDialog } from "./components/ImportAttachmentsDialog";
 import {
@@ -2247,6 +2248,9 @@ function App() {
         // The active pointer gesture owns Escape, even when this capture
         // handler was registered before its cancellation listener.
         if (isBlockGestureActive()) return;
+        // These close themselves. This capture handler runs first and would
+        // otherwise hide the window or take focus away from them.
+        if (document.querySelector(".raynote-link-popover, .crop-overlay, .editor-context-menu, .code-lang-search-box")) return;
         if (droppedFilePrompt) {
           setDroppedFilePrompt(null);
           return;
@@ -2262,7 +2266,7 @@ function App() {
           if (!(e.target instanceof Element && e.target.closest(".command-palette"))) closePalette();
           return;
         }
-        if (dismissSlashCommand(editor)) {
+        if (dismissSlashCommand(editor) || dismissNoteLinkPicker(editor)) {
           e.preventDefault();
           e.stopPropagation();
           return;

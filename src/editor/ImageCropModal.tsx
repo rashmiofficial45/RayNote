@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { Check, RotateCcw, ChevronDown, Crop as CropIcon, Download } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { Toast, type ToastData } from "../components/Toast";
+import { resizeCrop } from "./cropGeometry";
 
 export interface ImageCropModalProps {
   editor?: Editor;
@@ -129,11 +130,13 @@ export function ImageCropModal({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // Focus can still be in the editor behind, which handles Escape itself.
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [isOpen, onClose]);
 
   // Apply aspect ratio
@@ -189,39 +192,12 @@ export function ImageCropModal({
       const deltaY = moveEvent.clientY - startY;
 
       let { x, y, width, height } = initialRect;
-      const minSize = 40;
 
       if (handleType === "move") {
         x = Math.max(0, Math.min(displaySize.width - width, initialRect.x + deltaX));
         y = Math.max(0, Math.min(displaySize.height - height, initialRect.y + deltaY));
       } else {
-        if (handleType.includes("e")) {
-          width = Math.max(minSize, Math.min(displaySize.width - initialRect.x, initialRect.width + deltaX));
-        }
-        if (handleType.includes("w")) {
-          const maxLeftShift = initialRect.x;
-          const shift = Math.max(-maxLeftShift, Math.min(initialRect.width - minSize, deltaX));
-          x = initialRect.x + shift;
-          width = initialRect.width - shift;
-        }
-        if (handleType.includes("s")) {
-          height = Math.max(minSize, Math.min(displaySize.height - initialRect.y, initialRect.height + deltaY));
-        }
-        if (handleType.includes("n")) {
-          const maxTopShift = initialRect.y;
-          const shift = Math.max(-maxTopShift, Math.min(initialRect.height - minSize, deltaY));
-          y = initialRect.y + shift;
-          height = initialRect.height - shift;
-        }
-
-        // Apply forced ratio if set
-        if (forcedRatio) {
-          if (handleType === "e" || handleType === "w") {
-            height = Math.min(displaySize.height - y, Math.round(width / forcedRatio));
-          } else {
-            width = Math.min(displaySize.width - x, Math.round(height * forcedRatio));
-          }
-        }
+        ({ x, y, width, height } = resizeCrop(initialRect, handleType, deltaX, deltaY, displaySize, forcedRatio));
       }
 
       setCropRect({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) });
