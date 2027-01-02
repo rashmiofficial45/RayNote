@@ -48,14 +48,12 @@ const descriptions = {
   current: "You’re up to date.",
 } as const;
 
-type SoftwareUpdateView = UpdateStatus | { kind: "ready"; version: string; notes?: string | null };
-
 export function SoftwareUpdates({
   status,
   onCheck = checkForAppUpdate,
   onUpdate = installAppUpdate,
 }: {
-  status?: SoftwareUpdateView;
+  status?: UpdateStatus;
   onCheck?: () => void | Promise<unknown>;
   onUpdate?: () => void | Promise<unknown>;
 }) {
@@ -74,7 +72,7 @@ export function SoftwareUpdates({
       description = `Version ${status.version} is ready to download. RayNote restarts after installing it.`;
       break;
     case "ready":
-      description = `Version ${status.version} has been verified. Restart to finish the update.`;
+      description = `Version ${status.version} is downloaded and has been verified. Restart now, or it installs when you quit RayNote.`;
       break;
     case "downloading":
       description = status.downloaded || status.percent
@@ -131,7 +129,7 @@ export function SoftwareUpdates({
             disabled={busy || requestPending}
             onClick={handleAction}
           >
-            {available ? "Update & Restart" : "Check for Updates"}
+            {status.kind === "ready" ? "Restart to Update" : available ? "Update & Restart" : "Check for Updates"}
           </button>
         )}
       </div>

@@ -9,7 +9,7 @@
 1. **GitHub builds the app.** The [release workflow](https://github.com/rashmiofficial45/RayNote/blob/main/.github/workflows/release.yml) checks the tag against the project version, runs tests and builds one universal app for Apple Silicon and Intel. It requests an Apple Silicon host first. If GitHub cannot assign one, RayNote automatically requests an Intel host once for the same tag.
 2. **GitHub publishes the update.** It verifies the DMG, `rayNote.app.tar.gz`, its `.sig` signature, `latest.json` and `SHA256SUMS` in a draft, then marks the release **Latest**.
 3. **The website follows Latest.** Both download buttons use [the permanent download link](https://raynote.rashmiranjanparija.in/download). It redirects to the latest `rayNote.dmg`. An app release needs no website deployment. Changes to website text, design or screenshots still need a separate deployment.
-4. **Existing Macs see the update.** RayNote checks [latest.json](https://github.com/rashmiofficial45/RayNote/releases/latest/download/latest.json) about 10 seconds after startup and every six hours while running. Users choose **Update & Restart**. RayNote verifies the download, saves pending edits and checks the database backup before installing. Your own Mac follows the same process.
+4. **Existing Macs see the update.** RayNote checks [latest.json](https://github.com/rashmiofficial45/RayNote/releases/latest/download/latest.json) about 2 seconds after startup, every six hours while running, and when its window is opened after an hour or more. From 0.1.16, it then downloads and verifies the new version by itself. Users choose **Restart**, or the update installs when they quit. Older versions still need **Update & Restart**. RayNote saves pending edits and checks the database backup before installing, then shows **What’s New** once. Your own Mac follows the same process.
 5. **Homebrew follows publication.** The release workflow checks the DMG and updates the [cask version, URL and checksum](https://github.com/rashmiofficial45/homebrew-raynote/blob/main/Casks/raynote.rb). The next Homebrew install or upgrade can use that version. If the tap step fails after publication, repair just the tap. The installer can already be live.
 
 ---
@@ -113,6 +113,8 @@ Change only the app version in these three files. Use the three numbers printed 
 - [ ] `src-tauri/tauri.conf.json` → top-level `"version"`
 - [ ] `src-tauri/Cargo.toml` → `version` under `[package]`
 
+Write 2 to 5 short highlights for this version in `src/whatsNew.json` and set its `version`. RayNote shows them once after the update. The tests and the release stop if this file is for another version.
+
 Leave the application identifier `com.raynote.desktop` unchanged so existing libraries stay connected. Cargo updates the fourth file, `src-tauri/Cargo.lock`, when you run this block.
 
 ```bash
@@ -142,12 +144,12 @@ echo "Release checks passed"
 - [ ] In a separate test account, verify the feature you changed, save and reopen a sample note, and check your most important shortcuts.
 
 ```bash
-git add -- package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+git add -- package.json src/whatsNew.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
 git diff --cached --check
 git diff --cached
 ```
 
-Expect four version changes. The lockfile should change the `raynote` package version. Investigate unexpected dependency changes or unrelated staged files before committing.
+Expect four version changes and the new highlights. The lockfile should change the `raynote` package version. Investigate unexpected dependency changes or unrelated staged files before committing.
 
 ```bash
 git commit -m "chore(release): prepare RayNote $VERSION" &&
@@ -219,10 +221,12 @@ RUN_ID=$(gh run list --repo rashmiofficial45/RayNote --workflow release.yml --ev
 test -n "$RUN_ID" && gh run watch "$RUN_ID" --repo rashmiofficial45/RayNote --exit-status
 ```
 
-The command above follows the original tag push. If it ends with **The job was not acquired**, open [Recover unavailable Mac runner](https://github.com/rashmiofficial45/RayNote/actions/workflows/recover-macos.yml). A successful retry request starts a separate **Publish vX.Y.Z on Intel** run in [Publish RayNote for macOS](https://github.com/rashmiofficial45/RayNote/actions/workflows/release.yml). Follow that run through all three jobs. GitHub keeps the original run red even after the release succeeds. For a manual dispatch, use the URL printed by `gh workflow run`.
+The command above follows the original tag push. If it ends with **The job was not acquired**, open [Recover unavailable Mac runner](https://github.com/rashmiofficial45/RayNote/actions/workflows/recover-macos.yml). A successful retry request starts a separate **Publish vX.Y.Z on Intel** run in [Publish RayNote for macOS](https://github.com/rashmiofficial45/RayNote/actions/workflows/release.yml). Follow that run through all its jobs. GitHub keeps the original run red even after the release succeeds. For a manual dispatch, use the URL printed by `gh workflow run`.
 
 - [ ] **build** passed. The workflow checked configuration and versions, tested the app, checked both CPU architectures and signed the updater.
+- [ ] **test-update** passed on Apple Silicon and Intel. Each Mac opened the previous public version, updated it with the new signed files and opened the result. If one fails, nothing is published. A recovery run on Intel tests Intel only.
 - [ ] **publish** passed. The publish job checked the build commit and remote tag, validated the uploaded draft and marked the release **Latest**.
+- [ ] **confirm** passed. The public feed, update and installer match the tested files.
 - [ ] **homebrew** passed. The tap points to the same release. The standalone repair workflow calls this same action in a job named **sync**.
 
 > If only Homebrew fails, the website and in-app update may already be live. Use the Homebrew-only retry below.
@@ -320,6 +324,9 @@ gh workflow run release.yml --repo rashmiofficial45/RayNote \
 ### Build or publication failed
 
 - **Tests or signing failed.** Check the first failing step. Keep the test assertions and existing updater key. If the app or tagged scripts need a fix, commit it and choose a higher unused version.
+- **test-update could not get a Mac.** Nothing is public yet. Choose **Re-run failed jobs** on that run within 7 days.
+- **test-update failed after starting.** The update would fail for users too. Fix the cause and choose a higher unused version.
+- **confirm failed.** The release is public. Re-run that job once, then compare the files as in Step 8.
 - **A draft exists.** Stop and inspect it. The publisher refuses duplicates. Preserve published assets and tags. Only retry publication after resolving the incomplete draft.
 - **The release is already public.** Verify Step 8 first. A failed final job can leave the app available even when the overall run is red.
 - **Only the workflow changed.** [GitHub reruns use the original commit and ref](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs). If no release, draft or active job exists, dispatch the fixed workflow from `main` for the same verified tag. The build still uses the app code and packaging scripts from that tag.

@@ -8,7 +8,9 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import tomllib
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -49,6 +51,9 @@ def validate_tag(tag):
     locked = [entry["version"] for entry in lock.get("package", []) if entry["name"] == "raynote"]
     if locked != [version] or {config["version"], package["version"], cargo["package"]["version"]} != {version}:
         raise SystemExit("The tag, Tauri config, package.json, Cargo.toml and raynote in Cargo.lock must match.")
+    highlights = read_json(ROOT / "src/whatsNew.json")
+    if highlights["version"] != version or not highlights["items"]:
+        raise SystemExit("Write this version's highlights in src/whatsNew.json.")
     return config
 
 
@@ -265,6 +270,39 @@ def publish(repo, tag, output):
     )
 
 
+def public_bytes(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "raynote-release-check"})
+    # Applies to each server address in turn, so an unreachable one is skipped soon.
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read()
+
+
+def confirm(repo, tag, output, attempts=10, wait=15):
+    """Read the release the way a Mac does, without a token, and compare every byte."""
+    parse_tag(tag)
+    latest = f"https://github.com/{repo}/releases/latest/download"
+    expected = {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
+                for name in ("latest.json", UPDATE_ARCHIVE, "rayNote.dmg")}
+    manifest = read_json(output / "latest.json")
+    urls = {f"{latest}/latest.json": "latest.json", f"{latest}/rayNote.dmg": "rayNote.dmg",
+            **{manifest["platforms"][platform]["url"]: UPDATE_ARCHIVE for platform in PLATFORMS}}
+    for attempt in range(1, attempts + 1):
+        problems = []
+        for url, name in urls.items():
+            try:
+                if hashlib.sha256(public_bytes(url)).hexdigest() != expected[name]:
+                    problems.append(f"{url} is not the {tag} file yet")
+            except OSError as error:
+                problems.append(f"{url}: {error}")
+        if not problems:
+            print(f"Every Mac is offered {tag}: the feed, update and installer match the tested files.")
+            return
+        print(f"Attempt {attempt} of {attempts}: " + "; ".join(problems), flush=True)
+        if attempt < attempts:
+            time.sleep(wait)
+    raise SystemExit(f"{tag} is published, but the public files don't match. Check the release before anything else.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -272,7 +310,7 @@ def main():
     inspect = commands.add_parser("inspect-run")
     inspect.add_argument("repo")
     inspect.add_argument("run_id")
-    for command in ("configure", "prepare", "publish"):
+    for command in ("configure", "prepare", "publish", "confirm"):
         subparser = commands.add_parser(command)
         subparser.add_argument("repo")
         subparser.add_argument("tag")
@@ -284,7 +322,7 @@ def main():
     args = vars(parser.parse_args())
     command = args.pop("command")
     {"validate-tag": validate_tag, "inspect-run": inspect_run, "configure": configure,
-     "prepare": prepare, "publish": publish}[command](**args)
+     "prepare": prepare, "publish": publish, "confirm": confirm}[command](**args)
 
 
 if __name__ == "__main__":

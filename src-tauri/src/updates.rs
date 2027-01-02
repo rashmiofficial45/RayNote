@@ -9,8 +9,20 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 const STATE_EVENT: &str = "app-update-state";
 pub const UPDATE_EXIT_CODE: i32 = 76;
 const CHECK_ERROR: &str = "Could not check for an update. Try again.";
-// GitHub can take over 45 seconds to connect to the redirected release asset.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+// GitHub serves release files from four addresses, tried one after another.
+// Without a limit, one unreachable address stalls for the system's TCP timeout
+// (over a minute). The limit is shared between them, so each gets 2.5 seconds.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+// The updater keeps this configuration for both the check and the download.
+fn configure_connection(client: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    client.read_timeout(CHECK_TIMEOUT).connect_timeout(CONNECT_TIMEOUT)
+}
+
+fn is_connection_failure(error: &tauri_plugin_updater::Error) -> bool {
+    matches!(error, tauri_plugin_updater::Error::Reqwest(e) if e.is_connect())
+}
 
 async fn check_with_retry<T, E, F: std::future::Future<Output = Result<T, E>>>(
     mut check: impl FnMut() -> F,
@@ -34,6 +46,9 @@ enum UpdateState {
     Available(Update),
     Downloading { version: String, total: Option<u64>, downloaded: u64 },
     Verifying(String),
+    /// Verified and waiting for the user to restart or quit.
+    Downloaded(Update, Vec<u8>),
+    /// The app is exiting to install this update.
     Ready(Update, Vec<u8>),
     Installing(String),
     Failed(&'static str),
@@ -49,6 +64,7 @@ enum UpdateStatus {
     Available { version: String, notes: Option<String> },
     Downloading { version: String, total: Option<u64>, percent: Option<u8>, downloaded: u64 },
     Verifying { version: String },
+    Ready { version: String, notes: Option<String> },
     Installing { version: String },
     Failed { message: &'static str },
 }
@@ -99,7 +115,11 @@ impl Updates {
             UpdateState::Current => UpdateStatus::Current,
             UpdateState::Available(update) => UpdateStatus::Available {
                 version: update.version.clone(),
-                notes: update.body.as_deref().map(|notes| notes.chars().take(16000).collect()),
+                notes: display_notes(update),
+            },
+            UpdateState::Downloaded(update, _) => UpdateStatus::Ready {
+                version: update.version.clone(),
+                notes: display_notes(update),
             },
             UpdateState::Downloading { version, total, downloaded } => UpdateStatus::Downloading {
                 version: version.clone(),
@@ -125,6 +145,36 @@ impl Updates {
     }
 }
 
+fn display_notes(update: &Update) -> Option<String> {
+    update.body.as_deref().map(|notes| notes.chars().take(16000).collect())
+}
+
+/// Replacing the app swaps its bundle, which needs write access to it and its
+/// folder. Without that macOS asks for an administrator, which should only
+/// happen after the user chooses to update.
+fn can_replace_without_prompt() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| tauri_plugin_updater::extract_path_from_executable(&exe).ok())
+        .is_some_and(|bundle| is_replaceable(&bundle))
+}
+
+fn is_replaceable(bundle: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const W_OK: std::ffi::c_int = 2;
+    let writable = |path: &std::path::Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            // SAFETY: the pointer is a valid NUL-terminated string for the call.
+            .is_ok_and(|path| unsafe { access(path.as_ptr(), W_OK) } == 0)
+    };
+    bundle.extension().is_some_and(|extension| extension == "app")
+        && writable(bundle)
+        && bundle.parent().is_some_and(writable)
+}
+
 #[tauri::command]
 pub fn get_app_update_state(app: AppHandle, updates: State<'_, Updates>) -> UpdateSnapshot {
     updates.snapshot(&app)
@@ -134,6 +184,7 @@ pub fn get_app_update_state(app: AppHandle, updates: State<'_, Updates>) -> Upda
 pub async fn check_for_app_update(
     app: AppHandle,
     updates: State<'_, Updates>,
+    automatic: Option<bool>,
 ) -> Result<UpdateSnapshot, String> {
     let checking = {
         let mut state = updates.lock();
@@ -158,7 +209,7 @@ pub async fn check_for_app_update(
     let result = match app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
-        .configure_client(|client| client.https_only(true).read_timeout(CHECK_TIMEOUT))
+        .configure_client(|client| configure_connection(client).https_only(true))
         .build()
     {
         Ok(updater) => check_with_retry(
@@ -170,7 +221,18 @@ pub async fn check_for_app_update(
     };
     let state = match result {
         Ok(Some(update)) if update.download_url.scheme() == "https" => {
-            UpdateState::Available(update)
+            if automatic == Some(true) && can_replace_without_prompt() {
+                match download(&app, &updates, &update).await {
+                    Ok(bytes) => UpdateState::Downloaded(update, bytes),
+                    // Offer it instead, so the user can start the download.
+                    Err(error) => {
+                        eprintln!("RayNote automatic update download failed: {error}");
+                        UpdateState::Available(update)
+                    }
+                }
+            } else {
+                UpdateState::Available(update)
+            }
         }
         Ok(Some(_)) => UpdateState::Failed(CHECK_ERROR),
         Ok(None) => UpdateState::Current,
@@ -196,12 +258,60 @@ fn download_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
         .map(|size| (u128::from(downloaded) * 100 / u128::from(size)) as u8)
 }
 
+/// Downloads and verifies `update`, publishing progress. Nothing is installed.
+async fn download(
+    app: &AppHandle,
+    updates: &Updates,
+    update: &Update,
+) -> Result<Vec<u8>, tauri_plugin_updater::Error> {
+    let mut candidate = update.clone();
+    candidate.timeout = Some(Duration::from_secs(300));
+    let expected_size = archive_size(&candidate.raw_json);
+    let version = &candidate.version;
+    updates.set(app, UpdateState::Downloading {
+        version: version.clone(), total: expected_size, downloaded: 0,
+    });
+    let mut retried = false;
+    loop {
+        let mut downloaded = 0u64;
+        let mut last_report: Option<Instant> = None;
+        let result = candidate.download(
+            |chunk, total| {
+                downloaded = downloaded.saturating_add(chunk as u64);
+                // A chunked response may never include a Content-Length. Report
+                // bytes from the first chunk and throttle subsequent IPC events.
+                let total = total.filter(|n| *n > 0).or(expected_size).filter(|n| *n >= downloaded);
+                if total == Some(downloaded) || last_report.is_none_or(|last| last.elapsed() >= Duration::from_millis(200)) {
+                    last_report = Some(Instant::now());
+                    updates.set(app, UpdateState::Downloading {
+                        version: version.clone(),
+                        total,
+                        downloaded,
+                    });
+                }
+            },
+            || { updates.set(app, UpdateState::Verifying(version.clone())); },
+        ).await;
+        match result {
+            // Nothing has been received yet, so starting again is safe.
+            Err(error) if !retried && is_connection_failure(&error) => retried = true,
+            result => return result,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn install_app_update(
     window: WebviewWindow,
     app: AppHandle,
     updates: State<'_, Updates>,
 ) -> Result<UpdateSnapshot, String> {
+    // Already downloaded and verified: only the restart is left.
+    if begin_install(&updates) {
+        let snapshot = updates.publish(&app);
+        app.exit(UPDATE_EXIT_CODE);
+        return Ok(snapshot);
+    }
     if window.label() != "settings" {
         return Err("Updates can only be installed from Settings.".into());
     }
@@ -220,34 +330,11 @@ pub async fn install_app_update(
             None
         }
     };
-    let Some(mut candidate) = candidate else {
+    let Some(candidate) = candidate else {
         return Ok(updates.snapshot(&app));
     };
 
-    updates.publish(&app);
-    candidate.timeout = Some(Duration::from_secs(300));
-    let expected_size = archive_size(&candidate.raw_json);
-    let mut downloaded = 0u64;
-    let mut last_report: Option<Instant> = None;
-    let version = &candidate.version;
-    let download = candidate.download(
-        |chunk, total| {
-            downloaded = downloaded.saturating_add(chunk as u64);
-            // A chunked response may never include a Content-Length. Report
-            // bytes from the first chunk and throttle subsequent IPC events.
-            let total = total.filter(|n| *n > 0).or(expected_size).filter(|n| *n >= downloaded);
-            if total == Some(downloaded) || last_report.is_none_or(|last| last.elapsed() >= Duration::from_millis(200)) {
-                last_report = Some(Instant::now());
-                updates.set(&app, UpdateState::Downloading {
-                    version: version.clone(),
-                    total,
-                    downloaded,
-                });
-            }
-        },
-        || { updates.set(&app, UpdateState::Verifying(version.clone())); },
-    ).await;
-    match download {
+    match download(&app, &updates, &candidate).await {
         Ok(bytes) => {
             let snapshot = updates.set(&app, UpdateState::Ready(candidate, bytes));
             app.exit(UPDATE_EXIT_CODE);
@@ -260,6 +347,26 @@ pub async fn install_app_update(
                 UpdateState::Failed("Could not download or verify the update. Try again."),
             ))
         }
+    }
+}
+
+fn begin_install(updates: &Updates) -> bool {
+    let mut state = updates.lock();
+    if !matches!(*state, UpdateState::Downloaded(_, _)) {
+        return false;
+    }
+    let UpdateState::Downloaded(update, bytes) = std::mem::replace(&mut *state, UpdateState::Idle) else {
+        unreachable!()
+    };
+    *state = UpdateState::Ready(update, bytes);
+    true
+}
+
+/// Installs an update that is already downloaded while RayNote quits. Notes are
+/// saved by then. A failure never blocks quitting: the next launch offers it again.
+pub fn install_on_quit(app: &AppHandle) {
+    if can_replace_without_prompt() && begin_install(&app.state::<Updates>()) {
+        install_ready(app);
     }
 }
 
@@ -316,6 +423,100 @@ pub fn install_ready(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[allow(deprecated)] // The updater installs this same provider.
+    fn test_client(host: &str, addresses: &[std::net::SocketAddr]) -> reqwest::ClientBuilder {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::builder().no_proxy().resolve_to_addrs(host, addresses)
+    }
+
+    #[test]
+    fn an_unreachable_download_address_is_skipped_quickly() {
+        use std::io::{Read, Write};
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            // Other local programs may probe a new port, so answer every connection.
+            for mut stream in server.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = stream.read(&mut [0; 1024]);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                });
+            }
+        });
+        // 192.0.2.0/24 is reserved for documentation and never answers.
+        let addresses = ["192.0.2.1", "192.0.2.2", "192.0.2.3", "127.0.0.1"]
+            .map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), port));
+        let client = configure_connection(test_client("download.test", &addresses)).build().unwrap();
+        let started = Instant::now();
+        let response = tauri::async_runtime::block_on(async {
+            client.get(format!("http://download.test:{port}/")).send().await
+        }).unwrap();
+
+        assert!(response.status().is_success());
+        assert!(started.elapsed() < CONNECT_TIMEOUT, "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn only_a_writable_app_bundle_is_replaced_without_asking() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = std::env::temp_dir().join(format!("raynote-replace-{}", uuid::Uuid::new_v4()));
+        let bundle = folder.join("rayNote.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let allow = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        assert!(is_replaceable(&bundle));
+        // A development binary is not in an app bundle.
+        assert!(!is_replaceable(&folder));
+        allow(&bundle, 0o555);
+        assert!(!is_replaceable(&bundle));
+        allow(&bundle, 0o755);
+        allow(&folder, 0o555);
+        assert!(!is_replaceable(&bundle));
+        allow(&folder, 0o755);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!is_replaceable(&bundle));
+    }
+
+    /// Updates a real installed app the way RayNote does: same feed format, key,
+    /// connection settings, signature check and installer, on this Mac's processor.
+    /// `scripts/test-update.sh` prepares the app and feed, then checks the result.
+    #[test]
+    #[ignore = "run scripts/test-update.sh"]
+    fn updates_an_installed_app() {
+        let setting = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let executable = std::path::PathBuf::from(setting("RAYNOTE_TEST_APP")).join("Contents/MacOS/raynote");
+        let (from, to) = (setting("RAYNOTE_TEST_FROM"), setting("RAYNOTE_TEST_TO"));
+        let feed = setting("RAYNOTE_TEST_FEED").parse().unwrap();
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert("updater".into(), config["plugins"]["updater"].clone());
+        context.package_info_mut().version = from.parse().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let updater = app.updater_builder()
+            .endpoints(vec![feed]).unwrap()
+            .executable_path(executable)
+            .timeout(CHECK_TIMEOUT)
+            .configure_client(configure_connection)
+            .build()
+            .unwrap();
+
+        tauri::async_runtime::block_on(async {
+            let update = check_with_retry(|| updater.check(), is_connection_failure)
+                .await.unwrap().expect("the older version should be offered this update");
+            assert_eq!(update.version, to);
+            let bytes = update.download(|_, _| {}, || {}).await.unwrap();
+            update.install(bytes).unwrap();
+        });
+    }
 
     #[test]
     fn slow_feed_allows_one_transport_retry_only() {

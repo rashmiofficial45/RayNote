@@ -8579,3 +8579,26 @@ body:has(.command-overlay, .smart-search-overlay, .trash-dialog[open])
     transform: translateX(-2px);
   }
 }
+
+/* ── What’s New ─────────────────────────────────────── */
+.whats-new-dialog {
+  --trash-inset: clamp(16px, 9dvh, 52px);
+  width: min(420px, calc(100% - 2 * var(--trash-inset)));
+}
+.whats-new-dialog .trash-header h2 { font-size: 16px; }
+.whats-new-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 4px 12px 12px;
+  overflow: auto;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.whats-new-list li { display: grid; gap: 2px; }
+.whats-new-list strong { font-weight: 650; }
+.whats-new-list span { color: var(--text-secondary); }
+.whats-new-dialog .trash-actions { flex-shrink: 0; padding: 0 12px 10px; }
+.settings-whats-new { padding: 15px 16px 4px; }
+.settings-whats-new .whats-new-list { padding: 8px 0 12px; font-size: 12px; }

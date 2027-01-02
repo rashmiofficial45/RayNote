@@ -969,6 +969,13 @@ pub fn run() {
                         handle_clone.request_restart();
                         return;
                     }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let installer = handle_clone.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            updates::install_on_quit(&installer)
+                        }).await;
+                    }
                     EXIT_APPROVED.store(true, std::sync::atomic::Ordering::SeqCst);
                     handle_clone.exit(0);
                 });

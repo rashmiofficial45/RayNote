@@ -93,7 +93,9 @@ import {
 } from "./lib/db";
 import { initTheme } from "./lib/theme";
 import { useRevealWindow } from "./lib/useRevealWindow";
-import { useUpdateNotifications } from "./lib/appUpdates";
+import { installAppUpdate, useUpdateNotifications } from "./lib/appUpdates";
+import { useWhatsNew } from "./lib/whatsNew";
+import { WhatsNewDialog } from "./components/WhatsNew";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { registerEditorFlushHandler } from "./lib/editorFlush";
 import { registerClearAllNotesHandler } from "./lib/noteDeletion";
@@ -511,6 +513,10 @@ function App() {
     }, 1900);
   }, []);
   const updateNotice = useUpdateNotifications(firstViewReady || initialViewReady.current);
+  const showWhatsNew = useWhatsNew(firstViewReady, updateNotice.installedVersion, notes.length === 0);
+  const restartToUpdate = () => {
+    void installAppUpdate().catch(() => showToast("Could not start the update. See Settings → About."));
+  };
   const viewSoftwareUpdate = () => {
     void openSettingsWindow("updates").then(updateNotice.dismiss).catch(() => showToast("Could not open Software Updates."));
   };
@@ -677,7 +683,7 @@ function App() {
   const [droppedFilePrompt, setDroppedFilePrompt] = useState<{ file: File; text: string } | null>(null);
 
   const [pendingImport, setPendingImport] = useState<PreparedImport | null>(null);
-  const hasBlockingDialog = Boolean(droppedFilePrompt || previewFile || pendingImport || switchConflict);
+  const hasBlockingDialog = Boolean(droppedFilePrompt || previewFile || pendingImport || switchConflict || showWhatsNew.open);
   const visiblePanel = hasBlockingDialog ? null : activePanel;
 
   const dismissPanelOnEscape = useCallback(() => {
@@ -1998,7 +2004,7 @@ function App() {
       };
 
       // Quick View owns keyboard input while the underlying note is covered.
-      if ((previewFile || pendingImport) &&
+      if ((previewFile || pendingImport || showWhatsNew.open) &&
           !isTriggered("hide", "⌘W") &&
           !isTriggered("quit", "⌘Q") &&
           !isTriggered("settings", "⌘,")) return;
@@ -2463,7 +2469,8 @@ function App() {
       )}
 
       {updateNotice.version && updateNotice.showBanner && !visiblePanel && !hasBlockingDialog && !moveToTrash && (
-        <UpdateBanner version={updateNotice.version} onView={viewSoftwareUpdate} onLater={updateNotice.dismiss} />
+        <UpdateBanner version={updateNotice.version} ready={updateNotice.ready}
+          onView={viewSoftwareUpdate} onRestart={restartToUpdate} onLater={updateNotice.dismiss} />
       )}
 
       <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
@@ -2627,6 +2634,8 @@ function App() {
             void handleDeleteNote(moveToTrash.id);
           }} />
       )}
+
+      {showWhatsNew.open && <WhatsNewDialog onClose={showWhatsNew.close} />}
 
       <SwitchConflictModal
         conflict={switchConflict}

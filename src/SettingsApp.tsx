@@ -1,6 +1,8 @@
 import { updateGlass } from "./components/updateGlass";
 import { SettingsNavigation, settingsPanes, type SettingsPane } from "./components/SettingsNavigation";
 import { SoftwareUpdates } from "./components/SoftwareUpdates";
+import { WhatsNewList } from "./components/WhatsNew";
+import { whatsNew } from "./lib/whatsNew";
 import { SHOW_SOFTWARE_UPDATES_EVENT, useAppUpdateState } from "./lib/appUpdates";
 import { WebBrowserSetting } from "./components/WebBrowserSetting";
 import { GlassClaritySlider } from "./components/GlassClaritySlider";
@@ -1260,6 +1262,10 @@ function SettingsContent({ updates }: { updates: boolean }) {
               </div>
             </div>
             <SoftwareUpdates status={update?.status} />
+            <section {...updateGlass} className="settings-card settings-whats-new" aria-labelledby="settings-whats-new-title">
+              <h2 className="settings-row-title" id="settings-whats-new-title">What’s New in {whatsNew.version}</h2>
+              <WhatsNewList />
+            </section>
           </div>
         )}
       </main>

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { safeOpenUrl } from "../../lib/linkUtils";
 import { SoftwareUpdates } from "../SoftwareUpdates";
+import { UpdateBanner } from "../UpdateBanner";
 import { useUpdateNotifications, type UpdateStatus } from "../../lib/appUpdates";
 
 vi.mock("../../lib/linkUtils", () => ({ safeOpenUrl: vi.fn() }));
@@ -143,7 +144,7 @@ describe("Software Updates", () => {
     expect(check.disabled).toBe(false);
   });
 
-  it("checks shortly after startup and repeats every six hours", async () => {
+  it("downloads updates on startup, every six hours and when reopened after an hour", async () => {
     vi.useFakeTimers();
     vi.mocked(invoke).mockImplementation(async command =>
       command === "get_app_update_state" ? { status: { kind: "idle" } } as never : undefined as never,
@@ -157,11 +158,59 @@ describe("Software Updates", () => {
     const checkCount = () => vi.mocked(invoke).mock.calls.filter(
       ([command]) => command === "check_for_app_update",
     ).length;
+    const open = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+    await open();
     expect(checkCount()).toBe(0);
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(checkCount()).toBe(1);
+    expect(invoke).toHaveBeenCalledWith("check_for_app_update", { automatic: true });
     await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000); });
     expect(checkCount()).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(59 * 60 * 1000); });
+    await open();
+    expect(checkCount()).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60 * 1000); });
+    await open();
+    await open();
+    expect(checkCount()).toBe(3);
+  });
+
+  it("retries sooner when the last check failed", async () => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "get_app_update_state" ? { status: { kind: "failed", message: "Offline" } } as never : undefined as never,
+    );
+    function Notifications() {
+      useUpdateNotifications(true);
+      return null;
+    }
+    await act(async () => { root.render(<Notifications />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    const checkCount = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_for_app_update").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60 * 1000); window.dispatchEvent(new Event("focus")); });
+    expect(checkCount()).toBe(2);
+  });
+
+  it("offers a restart once the update is downloaded", async () => {
+    vi.mocked(invoke).mockImplementation(async command =>
+      command === "get_app_update_state"
+        ? { installedVersion: "0.1.1", status: { kind: "ready", version: "0.1.2" } } as never : undefined as never,
+    );
+    const restart = vi.fn();
+    function Notifications() {
+      const update = useUpdateNotifications(true);
+      return update.showBanner && update.version
+        ? <UpdateBanner version={update.version} ready={update.ready} onView={() => {}} onRestart={restart} onLater={update.dismiss} />
+        : <p>Hidden</p>;
+    }
+    await act(async () => root.render(<Notifications />));
+    expect(host.textContent).toContain("Update ready");
+    const [later, now] = host.querySelectorAll("button");
+    expect(now.textContent?.trim()).toBe("Restart");
+    await act(async () => now.click());
+    expect(restart).toHaveBeenCalledOnce();
+    await act(async () => later.click());
+    expect(host.textContent).toBe("Hidden");
   });
 
   it("keeps the indicator after Later and shows the banner for a new version", async () => {
@@ -191,6 +240,7 @@ describe("Software Updates", () => {
       <SoftwareUpdates status={{ kind: "ready", version: "0.1.2" }} onUpdate={simulateRestart} />,
     ));
     expect(host.querySelector('[role="status"]')?.textContent).toContain("has been verified");
+    expect(host.querySelector("button")?.textContent).toBe("Restart to Update");
     await act(async () => host.querySelector("button")?.click());
     expect(simulateRestart).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalled();

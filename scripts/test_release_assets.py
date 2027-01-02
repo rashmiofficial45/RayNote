@@ -32,6 +32,9 @@ class PreflightTests(unittest.TestCase):
         self.lock.write_text(f'[[package]]\nname="raynote"\nversion="{VERSION}"\n')
         (native / "Cargo.toml").write_text(f'[package]\nname="raynote"\nversion="{VERSION}"\n')
         release.write_json(root / "package.json", {"version": VERSION})
+        (root / "src").mkdir()
+        self.highlights = root / "src/whatsNew.json"
+        release.write_json(self.highlights, {"version": VERSION, "items": [{"title": "New", "description": "Thing"}]})
         self.config = native / "tauri.conf.json"
         self.updater = {"pubkey": "fixture-key", "requireSignedVersion": True,
                         "endpoints": [f"https://github.com/{REPO}/releases/latest/download/latest.json"]}
@@ -53,6 +56,12 @@ class PreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Cargo.lock"):
                 release.validate_tag(TAG)
 
+    def test_missing_highlights_stop_the_release(self):
+        for bad in ({"version": "0.1.9", "items": [{}]}, {"version": VERSION, "items": []}):
+            release.write_json(self.highlights, bad)
+            with self.assertRaisesRegex(SystemExit, "whatsNew.json"):
+                release.validate_tag(TAG)
+
     def test_incompatible_updater_stops_before_config_write(self):
         config = release.read_json(self.config)
         for change in ({"pubkey": "different-key"}, {"endpoints": []}, {"requireSignedVersion": False}):
@@ -63,6 +72,39 @@ class PreflightTests(unittest.TestCase):
             self.assertNotIn("fixture-key", str(error.exception))
             self.assertNotIn("different-key", str(error.exception))
             self.assertFalse(self.output.exists())
+
+
+class ConfirmTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.url = f"https://github.com/{REPO}/releases/download/{TAG}/{release.UPDATE_ARCHIVE}"
+        release.write_json(self.folder / "latest.json", {
+            "version": VERSION, "platforms": {platform: {"url": self.url} for platform in release.PLATFORMS}})
+        (self.folder / release.UPDATE_ARCHIVE).write_bytes(b"archive")
+        (self.folder / "rayNote.dmg").write_bytes(b"installer")
+        self.public = self.enterContext(patch.object(release, "public_bytes"))
+
+    def serve(self, url):
+        return (self.folder / url.rsplit("/", 1)[1]).read_bytes()
+
+    def test_waits_until_the_public_files_match(self):
+        calls = []
+
+        def delayed(url):
+            calls.append(url)
+            if len(calls) == 1:
+                raise OSError("not found")
+            return b"old" if len(calls) < 4 else self.serve(url)
+
+        self.public.side_effect = delayed
+        release.confirm(REPO, TAG, self.folder, attempts=3, wait=0)
+        self.assertIn(self.url, calls)
+        self.assertEqual(len(calls), 6)
+
+    def test_a_wrong_public_file_fails(self):
+        self.public.side_effect = lambda url: b"old" if url.endswith(".tar.gz") else self.serve(url)
+        with self.assertRaisesRegex(SystemExit, "don't match"):
+            release.confirm(REPO, TAG, self.folder, attempts=2, wait=0)
 
 
 class PublishTests(unittest.TestCase):
