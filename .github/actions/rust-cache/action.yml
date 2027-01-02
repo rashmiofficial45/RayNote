@@ -1,0 +1,18 @@
+name: Reuse compiled Rust dependencies
+description: >-
+  Restores downloaded and compiled dependencies for test jobs. RayNote itself is
+  always recompiled. Never use this in release.yml: public builds start clean.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          src-tauri/target
+        # An exact match needs no upload. Otherwise start from the newest one,
+        # and cargo rebuilds only what changed.
+        key: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+        restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
