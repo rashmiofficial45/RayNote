@@ -375,3 +375,26 @@ fn indic_body_matches_respect_vowels_and_canonical_spellings() {
         }
     });
 }
+
+#[test]
+fn unspaced_scripts_match_inside_the_body() {
+    library(|db| {
+        add(db, "ja", "会議メモ", "明日の会議は東京で行います");
+        add(db, "zh", "日记", "今天在上海 meeting 见面");
+        add(db, "ko", "Seoul", "내일서울에서만나요");
+        add(db, "en", "Plain", "Nothing related");
+        let ids = |query: &str| {
+            let mut ids: Vec<_> = db.search_documents(query, 30).unwrap().into_iter().map(|r| r.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids("東京"), ["ja"]);
+        assert_eq!(ids("上海 MEETING"), ["zh"]);
+        assert_eq!(ids("서울"), ["ko"]);
+        assert_eq!(ids("メモ 東京"), ["ja"]);
+        assert!(ids("大阪").is_empty());
+        assert!(ids("東京 上海").is_empty());
+        assert!(db.search_documents("東京", 30).unwrap()[0].snippet.contains("東京"));
+        assert_eq!(ids("nothing"), ["en"]);
+    });
+}
