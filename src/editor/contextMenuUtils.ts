@@ -154,7 +154,8 @@ export function resolveContextMenuState(
   const $pos = doc.resolve(activePos);
 
   // Link context
-  const linkMark = $pos.marks().find((m) => m.type.name === "link");
+  // Links are not inclusive, so marks() leaves out a click on the last letter.
+  const linkMark = [...$pos.marks(), ...($pos.nodeBefore?.marks ?? [])].find((m) => m.type.name === "link");
   if (linkMark) {
     return {
       type: "link",

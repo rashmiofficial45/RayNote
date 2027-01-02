@@ -42,6 +42,29 @@ function toggleTaskOrExitCode(editor: Editor) {
   return false;
 }
 
+/** Indents or outdents every code line the selection touches, from the start of
+ * the line, and keeps the same text selected. */
+function shiftCodeLines(editor: Editor, outdent: boolean) {
+  return editor.commands.command(({ tr }) => {
+    const { $from, $to, from, to, anchor, head } = tr.selection;
+    if (!$from.sameParent($to)) return true;
+    const text = $from.parent.textContent;
+    const base = $from.start();
+    const starts = [from > base ? text.lastIndexOf("\n", from - base - 1) + 1 : 0];
+    for (let next = text.indexOf("\n", starts[0]); next >= 0 && next + 1 < to - base; next = text.indexOf("\n", next + 1)) {
+      starts.push(next + 1);
+    }
+    for (const start of starts.reverse()) {
+      const line = /^(?:\t| {0,2})/.exec(text.slice(start, start + 2))![0];
+      if (outdent) { if (line) tr.delete(base + start, base + start + line.length); }
+      else if (text[start] !== undefined && text[start] !== "\n") tr.insertText("  ", base + start);
+    }
+    const move = (pos: number) => tr.mapping.map(pos, from !== to && pos === from ? -1 : 1);
+    tr.setSelection(TextSelection.create(tr.doc, move(anchor), move(head)));
+    return true;
+  });
+}
+
 const DYNAMIC_EDITOR_ACTIONS: Record<string, (editor: Editor) => boolean> = {
   link: editLink,
   paragraph: (editor) => editor.commands.setParagraph(),
@@ -165,72 +188,21 @@ export const ShortcutsExtension = Extension.create({
         }
         return false;
       },
-      // Tab and Shift-Tab handling
+      // An item that can't move any further keeps the caret. Otherwise Tab
+      // would move focus out of the note.
       Tab: () => {
-        if (this.editor.isActive("taskItem")) {
-          return this.editor.commands.sinkListItem("taskItem");
+        for (const item of ["taskItem", "listItem"]) {
+          if (this.editor.isActive(item)) return this.editor.commands.sinkListItem(item) || true;
         }
-        if (this.editor.isActive("listItem")) {
-          return this.editor.commands.sinkListItem("listItem");
-        }
-        if (this.editor.isActive("codeBlock")) {
-          const { state } = this.editor;
-          const { selection } = state;
-          const { from, to, empty } = selection;
-          if (empty) {
-            return this.editor.commands.insertContent("  ");
-          }
-          return this.editor.commands.command(({ tr }) => {
-            const text = state.doc.textBetween(from, to, "\n", "\n");
-            const lines = text.split("\n");
-            const indented = lines.map((line) => "  " + line).join("\n");
-            tr.replaceWith(from, to, state.schema.text(indented));
-            return true;
-          });
-        }
-        return false;
+        if (!this.editor.isActive("codeBlock")) return false;
+        return this.editor.state.selection.empty
+          ? this.editor.commands.insertContent("  ") : shiftCodeLines(this.editor, false);
       },
       "Shift-Tab": () => {
-        if (this.editor.isActive("taskItem")) {
-          return this.editor.commands.liftListItem("taskItem");
+        for (const item of ["taskItem", "listItem"]) {
+          if (this.editor.isActive(item)) return this.editor.commands.liftListItem(item) || true;
         }
-        if (this.editor.isActive("listItem")) {
-          return this.editor.commands.liftListItem("listItem");
-        }
-        if (this.editor.isActive("codeBlock")) {
-          const { state } = this.editor;
-          const { selection } = state;
-          const { $from, from, to, empty } = selection;
-          if (empty) {
-            return this.editor.commands.command(({ tr }) => {
-              const codeBlockStart = $from.start();
-              const pos = $from.pos;
-              const textBefore = state.doc.textBetween(codeBlockStart, pos, "\n", "\n");
-              const lineStartIdx = textBefore.lastIndexOf("\n") + 1;
-              const lineStartPos = codeBlockStart + lineStartIdx;
-              const lineText = state.doc.textBetween(lineStartPos, pos, "\n", "\n");
-              const leadingSpaces = lineText.match(/^ +/)?.[0] || "";
-              const removeCount = Math.min(leadingSpaces.length, 2);
-              if (removeCount > 0) {
-                tr.delete(lineStartPos, lineStartPos + removeCount);
-                return true;
-              }
-              return false;
-            });
-          }
-          return this.editor.commands.command(({ tr }) => {
-            const text = state.doc.textBetween(from, to, "\n", "\n");
-            const lines = text.split("\n");
-            const unindented = lines.map((line) => line.replace(/^ {1,2}/, "")).join("\n");
-            if (unindented) {
-              tr.replaceWith(from, to, state.schema.text(unindented));
-            } else {
-              tr.delete(from, to);
-            }
-            return true;
-          });
-        }
-        return false;
+        return this.editor.isActive("codeBlock") && shiftCodeLines(this.editor, true);
       },
 
       // Backspace: clear formatting at start of block or delete selected block(s) on ONE backspace
@@ -385,15 +357,28 @@ export const ShortcutsExtension = Extension.create({
       Enter: () => {
         const { state, dispatch } = this.editor.view;
         const { selection } = state;
-        if (!selection.empty) return false;
-
         const { $from } = selection;
+        if (!selection.empty) {
+          // TipTap splits at a position from before it deletes the selection, which
+          // fails across blocks. Remove the text first, then split.
+          if (!(selection instanceof TextSelection) || $from.sameParent(selection.$to) ||
+              blockSelectionPluginKey.getState(state)?.selectedPositions.length) return false;
+          this.editor.commands.deleteSelection();
+          for (const name of ["taskItem", "listItem"]) {
+            if (this.editor.isActive(name) && this.editor.commands.splitListItem(name)) return true;
+          }
+          return this.editor.commands.newlineInCode() || this.editor.commands.splitBlock();
+        }
+
         const parent = $from.parent;
 
         // Continue the heading on the next item. Empty items still exit below.
         const item = $from.node(-1);
         if (parent.type.name === "heading" && parent.content.size > 0 &&
             (item.type.name === "taskItem" || item.type.name === "listItem")) {
+          // Only a split at the end starts a plain paragraph. Chaining setHeading
+          // after any other split resolves positions in the old document.
+          if ($from.parentOffset < parent.content.size) return this.editor.commands.splitListItem(item.type.name);
           return this.editor.chain().splitListItem(item.type.name)
             .setHeading({ level: parent.attrs.level }).run();
         }

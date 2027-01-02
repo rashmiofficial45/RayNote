@@ -26,6 +26,7 @@ import { TableCell } from "@tiptap/extension-table-cell";
 import { TableHeader } from "@tiptap/extension-table-header";
 import { BlockSelection } from "../extensions/BlockSelection";
 import { ClickSelectionExtension } from "./clickSelectionExtension";
+import { TextChunkExtension } from "./textChunkExtension";
 import { PasteTitleExtension, PasteTitleOptions, isDefaultTitle } from "./pasteTitleExtension";
 import { FormatMemoryExtension } from "./formatMemory";
 import { ImageExtension } from "./ImageExtension";
@@ -350,6 +351,7 @@ export function getExtensions(
 ) {
   const extensions = [
     CustomDocument,
+    TextChunkExtension,
     TitleBarDefaultExtension.configure(pasteTitleOptions),
     PasteTitleExtension.configure(pasteTitleOptions),
     EditorStarterKit.configure({
@@ -408,7 +410,9 @@ export function getExtensions(
         class: "code-block-wrapper notefast-code-block",
       },
     }),
-    Link.configure({
+    // Autolink would otherwise make the mark inclusive, so words typed after a
+    // link would join it.
+    Link.extend({ inclusive: false }).configure({
       openOnClick: false,
       autolink: true,
       linkOnPaste: true,

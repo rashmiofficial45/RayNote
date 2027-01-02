@@ -261,6 +261,12 @@ export function LinkPopover({
     const finalLabel = displayText.trim() || getFriendlyUrlLabel(normalizedHref);
 
     const { from, to, isNew } = linkData;
+    // Changing the text or address keeps the formatting already there.
+    const { doc, schema, storedMarks } = editor.state;
+    const formatting = (from === to ? storedMarks ?? doc.resolve(from).marks() : doc.nodeAt(from)?.marks ?? [])
+      .filter(mark => mark.type !== schema.marks.link && !mark.type.excludes(schema.marks.link))
+      .map(mark => mark.toJSON());
+    const marks = [...formatting, { type: "link", attrs: { href: normalizedHref } }];
 
     if (isNew || from === to) {
       // Case C: Insert new link text at position
@@ -271,7 +277,7 @@ export function LinkPopover({
           {
             type: "text",
             text: finalLabel,
-            marks: [{ type: "link", attrs: { href: normalizedHref } }],
+            marks,
           },
         ])
         .run();
@@ -287,7 +293,7 @@ export function LinkPopover({
             {
               type: "text",
               text: finalLabel,
-              marks: [{ type: "link", attrs: { href: normalizedHref } }],
+              marks,
             },
           ])
           .run();
