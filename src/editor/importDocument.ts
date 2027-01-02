@@ -24,7 +24,7 @@ export function textDocument(text: string, fallback: string): JSONContent {
 /** Unsupported markup should remain readable as text, including in older raw
  * Markdown imports. Never silently discard markup or relax JSON validation. */
 export function parseMarkdownDocument(text: string, schema: Schema, fallback = ""): JSONContent {
-  const dom = markdownToTipTapContent(text, { ensureFirstLineH1: true, fallbackTitle: fallback });
+  const dom = markdownToTipTapContent(text, { ensureFirstLineH1: true, fallbackTitle: fallback, forNote: true });
   if (typeof dom === "string") return textDocument(text, fallback);
 
   // ProseMirror handles table wrappers transparently, but TipTap's strict
@@ -44,7 +44,10 @@ export function parseMarkdownDocument(text: string, schema: Schema, fallback = "
 
 function relativeImagePath(src: string) {
   if (/^(?:https?:|data:image\/)/i.test(src)) return null;
-  const path = decodeURIComponent(src.split(/[?#]/, 1)[0]).replace(/^\.\//, "").normalize();
+  let path = src.split(/[?#]/, 1)[0];
+  // A filename can contain a plain percent sign, as in "50% off.png".
+  try { path = decodeURIComponent(path); } catch { path = path.replace(/%20/g, " "); }
+  path = path.replace(/^\.\//, "").normalize();
   if (/[\\:\u0000-\u001f]/.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
     throw new Error("Choose a Markdown file with safe relative image paths.");
   }

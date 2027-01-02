@@ -131,13 +131,26 @@ export function markdownCodeBlock(code: string, language = ""): string {
   return `${fence}${info}\n${code}\n${fence}\n\n`;
 }
 
-export function escapeMarkdownText(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/[\\`*_~\[\]:]/g, "\\$&")
+export function escapeMarkdownText(value: string, inLink = false): string {
+  // Only escape what would change the meaning. Keep these rules in step with
+  // escape_markdown_text in src-tauri/src/commands.rs.
+  const text = value
+    .replace(/&(?=#?[a-z\d]+;)/gi, "&amp;")
+    .replace(/<(?=[a-z/!?])/gi, "&lt;")
+    .replace(/^([ \t]*)>/gm, "$1&gt;")
+    .replace(/\\(?=[!-/:-@[-`{-~]|$)/gm, "\\\\")
+    .replace(/[`*~[\]]/g, "\\$&")
+    // Underscores inside a word never start emphasis.
+    .replace(/_+/g, (run, index: number, text: string) =>
+      /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, index - 2), index)) &&
+      /^[\p{L}\p{N}]/u.test(text.slice(index + run.length, index + run.length + 2))
+        ? run : run.replace(/_/g, "\\_"))
     .replace(/^([ \t]*\d+)([.)])(?=\s|$)/gm, "$1\\$2")
     .replace(/^([ \t]*)([+-])(?=\s|$)/gm, "$1\\$2")
     .replace(/^([ \t]*)([-=])(?=[-=]*[ \t]*$)/gm, "$1\\$2")
     .replace(/(^|\s)(#+)(?=\s|$)/g, "$1\\$2");
+  // An address the user left as plain text would become a link.
+  return inLink ? text : text.replace(/:(?=\/\/)/g, "\\:");
 }
 
 export function markdownInlineCode(value: string): string {
@@ -150,9 +163,24 @@ export function markdownInlineCode(value: string): string {
   return `${fence}${padding}${value}${padding}${fence}`;
 }
 
-function wrapMarkdownMark(text: string, delimiter: string): string {
+// Markdown engines disagree about emoji, so treat them like letters.
+const TOUCHES_TEXT = /[\p{L}\p{N}]|[^\x00-\x7f\s]/u;
+
+/** Markdown ignores ** next to punctuation inside a word, as in foo**(bar)**baz,
+ * and runs of the same delimiter merge. Use the HTML tag in those places. */
+function wrapMarkdownMark(text: string, delimiter: string, tag: string, around?: { before: string; after: string }): string {
   const match = text.match(/^(\s*)([\s\S]*?\S)(\s*)$/);
-  return match ? `${match[1]}${delimiter}${match[2]}${delimiter}${match[3]}` : text;
+  if (!match) return text;
+  const [, leading, core, trailing] = match;
+  if (around) {
+    const inner = core.replace(/^[*~]+|[*~]+$/g, "");
+    const opens = leading || !TOUCHES_TEXT.test(around.before) || /^[\p{L}\p{N}]/u.test(inner);
+    const closes = trailing || !TOUCHES_TEXT.test(around.after) || /[\p{L}\p{N}]$/u.test(inner);
+    if (!opens || !closes || (!leading && around.before === delimiter[0])) {
+      return `${leading}<${tag}>${core}</${tag}>${trailing}`;
+    }
+  }
+  return `${leading}${delimiter}${core}${delimiter}${trailing}`;
 }
 
 function markdownImage(attrs: JSONContent["attrs"]): string {
@@ -163,20 +191,25 @@ function markdownImage(attrs: JSONContent["attrs"]): string {
   return `![${alt}](${src}${title ? ` "${title}"` : ""})`;
 }
 
-export function serializeMarkdownInline(node: any, options?: { inTable?: boolean }): string {
+export function serializeMarkdownInline(node: any, options?: { inTable?: boolean; readable?: boolean },
+  around?: { before: string; after: string }): string {
+  const readable = options?.readable;
   if (node?.type === "image") return markdownImage(node.attrs);
   if (node?.type === "hardBreak") return options?.inTable ? "<br>" : "  \n";
   if (!node?.text) return "";
   const marks = node.marks || [];
-  let text = marks.some((m: any) => m.type === "code") ? markdownInlineCode(node.text) : escapeMarkdownText(node.text);
+  let text = marks.some((m: any) => m.type === "code") ? markdownInlineCode(node.text)
+    : readable ? node.text : escapeMarkdownText(node.text, marks.some((m: any) => m.type === "link"));
   for (const mark of marks) {
     switch (mark.type) {
-      case "bold": text = wrapMarkdownMark(text, "**"); break;
-      case "italic": text = wrapMarkdownMark(text, "*"); break;
-      case "strike": text = wrapMarkdownMark(text, "~~"); break;
-      case "underline": text = `<u>${text}</u>`; break;
-      case "highlight": text = `<mark>${text}</mark>`; break;
+      case "bold": text = wrapMarkdownMark(text, "**", "strong", around); break;
+      case "italic": text = wrapMarkdownMark(text, "*", "em", around); break;
+      case "strike": text = wrapMarkdownMark(text, "~~", "s", around); break;
+      case "underline": if (!readable) text = `<u>${text}</u>`; break;
+      case "highlight": if (!readable) text = `<mark>${text}</mark>`; break;
       case "link": {
+        // A bare address is already a link in the apps that support them.
+        if (readable && node.text === mark.attrs?.href) break;
         const href = String(mark.attrs?.href || "").replace(/[\s()<>\\]/g, c => c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c));
         text = `[${text}](${href})`;
         break;
@@ -184,6 +217,23 @@ export function serializeMarkdownInline(node: any, options?: { inTable?: boolean
     }
   }
   return text;
+}
+
+/** Neighboring text decides whether a mark can use its Markdown delimiter. */
+function serializeMarkdownNodes(nodes: any[] = [], options?: { inTable?: boolean; readable?: boolean }): string {
+  return nodes.reduce((out: string, node, index) => {
+    const next = nodes[index + 1];
+    // An exclamation mark before a link would turn it into an image.
+    if (!options?.readable && out.endsWith("!") && node.marks?.some((mark: any) => mark.type === "link")) {
+      out = out.slice(0, -1) + "\\!";
+    }
+    return out + serializeMarkdownInline(node, options, options?.readable ? undefined : {
+      before: Array.from(out.slice(-2)).pop() ?? "",
+      // Engines disagree about two delimiters side by side, so count a marked
+      // neighbor as a letter.
+      after: next?.type !== "text" ? "" : next.marks?.length ? "x" : Array.from(String(next.text).slice(0, 2))[0] ?? "",
+    });
+  }, "");
 }
 
 // A pipe table needs one physical line per row. Raw fences or pipes here
@@ -195,7 +245,8 @@ function tableCodeBlock(node: JSONContent): string {
   return `<pre><code${language ? ` class="language-${language}"` : ""}>${code}</code></pre>`;
 }
 
-export function noteContentToMarkdown(content: string, fallbackTitle = ""): string {
+/** `readable` is for the clipboard: no escaping and no tags only RayNote reads. */
+export function noteContentToMarkdown(content: string, fallbackTitle = "", { readable = false } = {}): string {
   if (!content) return `# ${fallbackTitle}\n\n`;
   try {
     const doc = typeof content === "string" ? JSON.parse(content) : content;
@@ -209,12 +260,12 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
         case "heading": {
           const level = Math.min(Math.max(node.attrs?.level || 1, 1), 6);
           const prefix = "#".repeat(level) + " ";
-          const text = (node.content || []).map((n: JSONContent) => n.type === "hardBreak" ? "<br>" : serializeInline(n)).join("");
+          const text = serializeMarkdownNodes(node.content, { inTable: true, readable });
           return `${prefix}${text}\n\n`;
         }
         case "paragraph": {
-          if (!node.content?.length) return "<p></p>\n\n";
-          const text = (node.content || []).map(serializeInline).join("");
+          if (!node.content?.length) return readable ? "\n" : "<p></p>\n\n";
+          const text = serializeInline(node.content);
           return `${text}\n\n`;
         }
         case "bulletList": {
@@ -224,13 +275,14 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
               if (idx === 0 && child.type === "heading") {
                 lines.push(`${indent}- ${serializeNode(child).trimEnd()}`);
               } else if (child.type === "paragraph") {
-                const text = (child.content || []).map(serializeInline).join("");
+                const text = serializeListText(child, idx, item);
                 if (idx === 0) {
                   lines.push(`${indent}- ${text}`);
                 } else {
                   lines.push("");
                   lines.push(`${indent}  ${text}`);
                 }
+                if (needsBlankLine(text, idx, item)) lines.push("");
               } else if (child.type === "bulletList" || child.type === "orderedList" || child.type === "taskList") {
                 lines.push(serializeNode(child, indent + "  ").trimEnd());
               } else {
@@ -251,13 +303,14 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
               if (cIdx === 0 && child.type === "heading") {
                 lines.push(`${indent}${prefix}${serializeNode(child).trimEnd()}`);
               } else if (child.type === "paragraph") {
-                const text = (child.content || []).map(serializeInline).join("");
+                const text = serializeListText(child, cIdx, item);
                 if (cIdx === 0) {
                   lines.push(`${indent}${prefix}${text}`);
                 } else {
                   lines.push("");
                   lines.push(`${indent}${indentPrefix}${text}`);
                 }
+                if (needsBlankLine(text, cIdx, item)) lines.push("");
               } else if (child.type === "bulletList" || child.type === "orderedList" || child.type === "taskList") {
                 lines.push(serializeNode(child, indent + indentPrefix).trimEnd());
               } else {
@@ -277,13 +330,14 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
               if (idx === 0 && child.type === "heading") {
                 lines.push(`${indent}${prefix}${serializeNode(child).trimEnd()}`);
               } else if (child.type === "paragraph") {
-                const text = (child.content || []).map(serializeInline).join("");
+                const text = serializeListText(child, idx, item);
                 if (idx === 0) {
                   lines.push(`${indent}${prefix}${text}`);
                 } else {
                   lines.push("");
                   lines.push(`${indent}  ${text}`);
                 }
+                if (needsBlankLine(text, idx, item)) lines.push("");
               } else if (child.type === "bulletList" || child.type === "orderedList" || child.type === "taskList") {
                 lines.push(serializeNode(child, indent + "  ").trimEnd());
               } else {
@@ -322,7 +376,7 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
           if (rows.length === 0) return "";
           const tableLines: string[] = [];
           // Pipe tables require headers. Preserve the original row type for reimport.
-          if (rows[0].content?.every((cell: JSONContent) => cell.type === "tableCell")) {
+          if (!readable && rows[0].content?.every((cell: JSONContent) => cell.type === "tableCell")) {
             tableLines.push("<!-- raynote:headerless -->", "");
           }
           rows.forEach((row: any, rIdx: number) => {
@@ -330,7 +384,7 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
               const cellText = (cell.content || [])
                 .map((p: any) => {
                   if (p.type === "paragraph") {
-                    return (p.content || []).map((n: any) => serializeMarkdownInline(n, { inTable: true })).join("");
+                    return serializeMarkdownNodes(p.content, { inTable: true, readable });
                   }
                   if (p.type === "codeBlock") return tableCodeBlock(p);
                   return serializeNode(p).trim();
@@ -372,12 +426,25 @@ export function noteContentToMarkdown(content: string, fallbackTitle = ""): stri
       }
     }
 
-    const serializeInline = serializeMarkdownInline;
+    const serializeInline = (nodes: any[]) => serializeMarkdownNodes(nodes, { readable });
+    // Content after an empty line would leave the list item. Mark the line, and
+    // separate it from the next block. A checkbox already marks its own line.
+    const serializeListText = (child: any, index: number, item: any) => serializeInline(child.content) ||
+      (!readable && (index > 0 || (item.type !== "taskItem" && item.content.length > 1)) ? "<p></p>" : "");
+    const needsBlankLine = (text: string, index: number, item: any) => !readable &&
+      (!text || text === "<p></p>") && item.content[index + 1] && item.content[index + 1].type !== "paragraph";
 
     const first = doc.content[0];
-    const firstText = (first?.content || []).map((n: any) => n.text || "").join("").trim();
-    if (fallbackTitle.trim() && !(first?.type === "heading" && firstText === fallbackTitle.trim())) {
-      lines.push(`# ${escapeMarkdownText(fallbackTitle.trim())}\n\n`);
+    const title = fallbackTitle.trim();
+    const textOf = (nodes: any[]) => nodes.map(n => n.text || "").join("").trim();
+    const firstNodes: any[] = first?.content || [];
+    const lineEnd = firstNodes.findIndex(n => n.type === "hardBreak");
+    const firstLine = textOf(lineEnd < 0 ? firstNodes : firstNodes.slice(0, lineEnd));
+    // A note can take its title from an opening paragraph, cut to 120 characters.
+    const hasTitle = first?.type === "heading" ? textOf(firstNodes) === title
+      : first?.type === "paragraph" && (firstLine === title || (title.length > 100 && firstLine.startsWith(title)));
+    if (title && !hasTitle) {
+      lines.push(`# ${escapeMarkdownText(title)}\n\n`);
     }
 
     for (const child of doc.content) {
@@ -395,29 +462,30 @@ export function noteContentToPlainText(content: string, fallbackTitle = "Untitle
   try {
     const doc = typeof content === "string" ? JSON.parse(content) : content;
     if (doc?.type !== "doc" || !Array.isArray(doc.content)) return content;
-    const texts: string[] = [];
-    function extract(node: any) {
-      if (node.isText || node.type === "text") {
-        texts.push(node.text || "");
-      } else if (node.type === "hardBreak") {
-        texts.push("\n");
-      } else if (node.type === "horizontalRule") {
-        texts.push("\n---\n");
-      } else if (node.type === "taskItem") {
-        texts.push(node.attrs?.checked ? "[x] " : "[ ] ");
-        if (node.content) node.content.forEach(extract);
-        texts.push("\n");
-      } else {
-        if (node.content) {
-          node.content.forEach(extract);
-          if (["heading", "paragraph", "blockquote", "codeBlock", "listItem"].includes(node.type)) {
-            texts.push("\n");
-          }
-        }
+    const inline = (node: any): string => node.type === "hardBreak" ? "\n"
+      : node.text ?? (node.content || []).map(inline).join("");
+    const children = (node: any): string[] => (node.content || []).flatMap(block);
+    function block(node: any): string[] {
+      switch (node.type) {
+        case "horizontalRule": return ["---"];
+        case "image": return [];
+        case "heading":
+        case "paragraph":
+        case "codeBlock": return inline(node).split("\n");
+        case "bulletList":
+        case "orderedList":
+        case "taskList":
+          return (node.content || []).flatMap((item: any, index: number) => {
+            const marker = node.type === "taskList" ? (item.attrs?.checked ? "[x] " : "[ ] ")
+              : node.type === "orderedList" ? `${(node.attrs?.start ?? 1) + index}. ` : "- ";
+            const indent = " ".repeat(marker.length);
+            return children(item).map((line, i) => i ? (line && indent + line) : marker + line);
+          });
+        case "tableRow": return [(node.content || []).map((cell: any) => children(cell).join(" ")).join("\t")];
+        default: return node.text ? [node.text] : children(node);
       }
     }
-    extract(doc);
-    return texts.join("").trim();
+    return children(doc).join("\n").trim();
   } catch {
     return content;
   }

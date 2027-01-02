@@ -412,3 +412,72 @@ fn bulk_markdown_keeps_code_inside_one_table_row() {
     assert!(md.contains("## Start<br>End"), "{md}");
     assert!(md.contains("x &#124; y&#10;a &#60; b !&#91;x&#93;(image&#46;png)</code></pre> | Keep |"), "{md}");
 }
+
+fn exported(title: &str, blocks: serde_json::Value) -> String {
+    let dir = std::env::temp_dir();
+    let mut images = export_images::Attachments::new(&dir);
+    let doc = serde_json::json!({ "type": "doc", "content": blocks }).to_string();
+    note_content_to_markdown_clean(&doc, title, &mut images).unwrap()
+}
+
+#[test]
+fn export_escapes_only_text_that_would_change_meaning() {
+    for (text, expected) in [
+        ("Ship v1.2.3 - done (really). Time: 10:30.", "Ship v1.2.3 - done (really). Time: 10:30."),
+        ("snake_case and a < b && c > d, AT&T", "snake_case and a < b && c > d, AT&T"),
+        ("C:\\dir", "C:\\dir"),
+        ("__init__ and _x_", "\\_\\_init\\_\\_ and \\_x\\_"),
+        ("**bold** [a](b) ~~c~~ `d`", "\\*\\*bold\\*\\* \\[a\\](b) \\~\\~c\\~\\~ \\`d\\`"),
+        ("Array<string> &amp; &lt;", "Array&lt;string> &amp;amp; &amp;lt;"),
+        ("1. one", "1\\. one"), ("- item", "\\- item"), ("> quote", "&gt; quote"), ("# tag #x", "\\# tag #x"),
+        ("---", "\\---"), ("see https://example.com", "see https\\://example.com"),
+    ] {
+        assert_eq!(escape_markdown_text(text), expected, "{text:?}");
+    }
+    let link = serde_json::json!({ "type": "text", "text": "https://e.com/a_b", "marks": [
+        { "type": "link", "attrs": { "href": "https://e.com/a_b" } }] });
+    assert_eq!(serialize_inline_json(&link, Around::default()), "[https://e.com/a_b](https://e.com/a_b)");
+}
+
+#[test]
+fn export_keeps_code_inside_its_list_item() {
+    let text = |t: &str| serde_json::json!({ "type": "text", "text": t });
+    let md = exported("", serde_json::json!([{ "type": "bulletList", "content": [{ "type": "listItem", "content": [
+        { "type": "paragraph", "content": [text("step")] },
+        { "type": "codeBlock", "attrs": { "language": "sh" }, "content": [text("one\n\n  two")] },
+    ] }] }]));
+    assert_eq!(md, "- step\n  ```sh\n  one\n\n    two\n  ```");
+}
+
+#[test]
+fn export_does_not_repeat_a_title_taken_from_the_first_paragraph() {
+    let paragraph = serde_json::json!([{ "type": "paragraph", "content": [
+        { "type": "text", "text": "First line" }, { "type": "hardBreak" }, { "type": "text", "text": "Body" }] }]);
+    assert_eq!(exported("First line", paragraph.clone()), "First line  \nBody");
+    assert!(exported("Other", paragraph).starts_with("# Other\n\nFirst line"));
+}
+
+#[test]
+fn export_keeps_marks_next_to_punctuation_and_text_after_empty_lines() {
+    let text = |t: &str, marks: &[&str]| serde_json::json!({ "type": "text", "text": t,
+        "marks": marks.iter().map(|m| serde_json::json!({ "type": m })).collect::<Vec<_>>() });
+    let paragraph = |nodes: Vec<serde_json::Value>| serde_json::json!({ "type": "paragraph", "content": nodes });
+    for (nodes, expected) in [
+        (vec![text("foo", &[]), text("(bar)", &["bold"]), text("baz", &[])], "foo<strong>(bar)</strong>baz"),
+        (vec![text("see ", &[]), text("(bar)", &["bold"]), text(", ok", &[])], "see **(bar)**, ok"),
+        (vec![text("a", &["bold"]), text("b", &["italic"])], "**a**<em>b</em>"),
+        (vec![text("in", &[]), text("side", &["bold"])], "in**side**"),
+        (vec![text("a!", &["bold"]), text("b", &["italic"])], "<strong>a!</strong>*b*"),
+        (vec![text("Wow!", &[]), serde_json::json!({ "type": "text", "text": "link", "marks": [
+            { "type": "link", "attrs": { "href": "https://e.com" } }] })], "Wow\\![link](https://e.com)"),
+    ] {
+        assert_eq!(exported("", serde_json::json!([paragraph(nodes)])), expected);
+    }
+    let list = |children: Vec<serde_json::Value>| serde_json::json!([{ "type": "orderedList",
+        "content": [{ "type": "listItem", "content": children }] }]);
+    let empty = serde_json::json!({ "type": "paragraph" });
+    assert_eq!(exported("", list(vec![empty.clone(), paragraph(vec![text("kept", &[])])])), "1. <p></p>\n\n   kept");
+    let code = serde_json::json!({ "type": "codeBlock", "content": [text("x", &[])] });
+    assert_eq!(exported("", list(vec![empty.clone(), code])), "1. <p></p>\n\n   ```\n   x\n   ```");
+    assert_eq!(exported("", list(vec![empty])), "1.");
+}
